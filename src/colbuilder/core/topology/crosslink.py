@@ -98,13 +98,16 @@ class Crosslink:
         self.agcp_b1_s1_r1: Tuple[str, str] = ('129.113', '201.92')
         self.agcp_s1_r1_r2: Tuple[str, str] = ('122.006', '44.43')
 
-        # MOLD terms crossing the LZS/LZD marker boundary.  The renamed
-        # standalone aliases are R2=LZS:SC3 and S2=LZD:SC1.
-        self.dmold_r2_s2: str = '0.310'
-        self.kmold_r2_s2: str = '18770.020'
-        self.amold_r1_r2_s2: Tuple[str, str] = ('117.168', '61.307')
-        self.amold_r3_r2_s2: Tuple[str, str] = ('90.680', '48.532')
-        self.amold_r2_s2_b2: Tuple[str, str] = ('137.413', '105.966')
+        # MOLD terms that cross the LZS/LZD marker boundary (harmonic): the
+        # R2--S2 bond and the angles R1--R2--S2, R3--R2--S2 and R2--S2--B2,
+        # with R1 = LZS:SC2, R2 = LZS:SC3, R3 = LZS:SC4, S2 = LZD:SC1 and
+        # B2 = LZD:BB.  All other MOLD interactions are defined inside the
+        # marker templates (martini300C-ff/aminoacids.ff).
+        self.dmold_r2_s2: str = '0.31474'
+        self.kmold_r2_s2: str = '27977.083'
+        self.amold_r1_r2_s2: Tuple[str, str] = ('138.641', '143.561')
+        self.amold_r3_r2_s2: Tuple[str, str] = ('97.330', '71.669')
+        self.amold_r2_s2_b2: Tuple[str, str] = ('145.467', '39.452')
 
         LOG.debug(f"Initialized Crosslink for model counter {cnt_model}")
 
@@ -529,8 +532,8 @@ class Crosslink:
                         f"and {cly[0]} (distance: {dist:.3f} Å)"
                     )
 
-                # MOLD: R2/IM2 (LZS:SC3) -- S2/L1 (LZD:SC1), plus the
-                # three source angles crossing the marker boundary.
+                # MOLD: R2 (LZS:SC3) -- S2 (LZD:SC1), plus the three
+                # angles crossing the marker boundary.
                 elif (clx[1] == 'LZS' and clx[2] == 'SC3' and
                       cly[1] == 'LZD' and cly[2] == 'SC1'):
                     lzs_r1 = self._same_residue_bead(clx, 'SC2')

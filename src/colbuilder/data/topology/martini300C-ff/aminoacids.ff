@@ -196,8 +196,8 @@ LYX                1
 ;;;; GLUCOSEPANE - LYSINE-DERIVED MARKER LGX
 ;
 ; Martini 3 glucosepane model with two virtual sites (R2 = AGS:SC6,
-; R5 = AGS:SC3), fitted on the all-atom collagen fibril; harmonic bonds,
-; angles and improper.
+; R5 = AGS:SC3); harmonic bonds, angles and improper fitted on the
+; all-atom collagen fibril.
 ; B1 is represented by the peptide BB bead.  R1 is the inter-marker bead
 ; shared by LGX:CE and AGS:NZ; it is instantiated once as AGS:SC5, so the
 ; S1--R1 bond and the two angles crossing the marker boundary (B1--S1--R1,
@@ -211,7 +211,7 @@ LGX                1
 [ atoms ]
 ; id  type  resnr  resid  atom  cgnr  charge  [mass]
   1   SP2      1    LGX    BB     1     0.0
-  2   SC2      1    LGX   SC1     2     0.0
+  2   SC3      1    LGX   SC1     2     0.0
 
 [ bonds ]
 #meta {"group": "Glucosepane"}
@@ -232,8 +232,8 @@ AGS                1
 [ atoms ]
 ; id  type   resnr  resid  atom  cgnr  charge  [mass]
   1   SP2       1    AGS    BB     1     0.0          ; B2
-  2   SC2       1    AGS   SC1     2     0.0          ; S2
-  3  SN4a       1    AGS   SC2     3     0.0    66.0  ; R6
+  2   SC3       1    AGS   SC1     2     0.0          ; S2
+  3  SN5a       1    AGS   SC2     3     0.0    66.0  ; R6
   4  TN5a       1    AGS   SC3     4     0.0     0.0  ; R5 (virtual site)
   5   TC4       1    AGS   SC4     5     0.0    66.0  ; R4
   6  TN3a       1    AGS   SC5     6     0.0    66.0  ; R1
@@ -284,11 +284,17 @@ AGS                1
 
 ;;;; MOLD - IMIDAZOLIUM-CORE MARKER LZS
 ;
-; Final aliases: BB=B1, SC1=S1, SC2=R1, SC3=R2(shared/hosted here),
-; SC4=R3.  In the source topology these were BBR, R1, IM1, IM2 and IM3,
-; respectively.  The source IM2--L1 bond and the three angles spanning
-; the LZS/LZD marker boundary are added after connected collagen molecules
-; have been merged.
+; Martini 3 model of MOLD, a positively charged crosslink (+0.3 on R1, +0.7
+; on R2): seven harmonic bonds and six harmonic angles, no constraints,
+; dihedrals or virtual sites.  Masses are the Martini 3 atomtype masses, so
+; no explicit mass is written.
+; ColBuilder aliases: BB=B1, SC1=S1, SC2=R1, SC3=R2(shared/hosted here),
+; SC4=R3.  B1 (like B2 on LZD) is the SP2 peptide backbone bead.  R2 is the
+; inter-marker bead shared by LZS and LZD; it is instantiated once as
+; LZS:SC3, so the R2--S2 bond and the three angles crossing the marker
+; boundary (R1--R2--S2, R3--R2--S2, R2--S2--B2) are added in
+; core/topology/crosslink.py after connected collagen molecules have been
+; merged.  The S2--B2 bond is defined in LZD.
 
 [ moleculetype ]
 ; molname       nrexcl
@@ -296,33 +302,34 @@ LZS                1
 
 [ atoms ]
 ; id  type   resnr  resid  atom  cgnr  charge
-  1   SP2       1    LZS    BB     1     0.0
-  2    C1       1    LZS   SC1     2     0.0
-  3  SN2q       1    LZS   SC2     3     0.3
-  4  SN4q       1    LZS   SC3     4     0.7
-  5   TC6       1    LZS   SC4     5     0.0
+  1   SP2       1    LZS    BB     1     0.0          ; B1
+  2   SC1       1    LZS   SC1     2     0.0          ; S1
+  3  SN1q       1    LZS   SC2     3     0.3          ; R1
+  4  SN2q       1    LZS   SC3     4     0.7          ; R2
+  5   TC1       1    LZS   SC4     5     0.0          ; R3
 
 [ bonds ]
 #meta {"group": "MOLD"}
-; IM1--IM2, IM1--IM3, IM1--R1, IM2--IM3, R1--BBR
- SC2  SC3    1    0.355    61818.137
- SC2  SC4    1    0.401    56364.559
- SC2  SC1    1    0.315    16086.546
- SC3  SC4    1    0.316    42615.647
- SC1   BB    1    0.334    30653.693
+; R1--R2, R1--R3, R1--S1, R2--R3, S1--B1
+ SC2  SC3    1    0.35870    85487.014
+ SC2  SC4    1    0.40386    68675.761
+ SC2  SC1    1    0.31857    41872.320
+ SC3  SC4    1    0.31382    49162.531
+ SC1   BB    1    0.31552    37739.310
 
 [ angles ]
 #meta {"group": "MOLD"}
-; IM2--IM1--R1, IM3--IM1--R1, IM1--R1--BBR
- SC3  SC2  SC1    1    102.508     50.914
- SC4  SC2  SC1    1    117.270     61.419
- SC2  SC1   BB    1    132.714     89.886
+; R2--R1--S1, R3--R1--S1, R1--S1--B1
+ SC3  SC2  SC1    1    113.004     82.637
+ SC4  SC2  SC1    1    140.772    157.892
+ SC2  SC1   BB    1    133.907     49.117
 
 
 ;;;; MOLD - SECOND LYSINE-DERIVED MARKER LZD
 ;
-; Final aliases: BB=B2 and SC1=S2 (BBL and L1 in the source topology).
-; R2/IM2 is hosted on LZS:SC3.
+; ColBuilder aliases: BB=B2 and SC1=S2.  R2 is hosted on LZS:SC3; the
+; R2--S2 bond and the angles crossing the marker boundary are added in
+; core/topology/crosslink.py (see LZS).
 
 [ moleculetype ]
 ; molname       nrexcl
@@ -330,13 +337,13 @@ LZD                1
 
 [ atoms ]
 ; id  type  resnr  resid  atom  cgnr  charge
-  1   SP2      1    LZD    BB     1     0.0
-  2    C1      1    LZD   SC1     2     0.0
+  1   SP2      1    LZD    BB     1     0.0          ; B2
+  2   SC1      1    LZD   SC1     2     0.0          ; S2
 
 [ bonds ]
 #meta {"group": "MOLD"}
-; L1--BBL
- SC1   BB    1    0.334    28331.059
+; S2--B2
+ SC1   BB    1    0.31984    37528.852
  
  ;;; GLYCINE
 
