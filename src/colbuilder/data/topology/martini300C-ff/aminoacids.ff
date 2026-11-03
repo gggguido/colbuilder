@@ -1283,6 +1283,22 @@ collagen
 -BB {"cgsecstruct": "F"} BB +BB 
 -BB  BB +BB {"cgsecstruct": "F"}
 
+; Restricted-bending term (type 10) added to the harmonic BB-BB-BB angle of
+; collagen "F" links, with the same 138 deg minimum: it keeps the angle away
+; from 180 deg, where the "F" proper dihedral below is singular. The "version"
+; meta makes vermouth add it next to the harmonic angle instead of replacing it.
+[ link ]
+resname $protein_resnames
+cgsecstruct "F"
+[ features ]
+collagen
+[ angles ]
+-BB BB +BB 10 138 7.58 {"group": "BBB angles", "version": 1}
+[ patterns ]
+-BB BB {"cgsecstruct": "F"} +BB 
+-BB {"cgsecstruct": "F"} BB +BB 
+-BB  BB +BB {"cgsecstruct": "F"}
+
 [ link ]
 resname $protein_resnames
 cgsecstruct "F"
