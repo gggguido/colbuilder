@@ -1,4 +1,4 @@
-"""Tests for site-restricted lattice growth (``lattice_growth_sites``, 04/12/2026).
+"""Tests for site-restricted lattice growth (``lattice_growth_sites``).
 
 The crystal-contacts optimizer adds lattice copies of the triple helix for every
 crosslink marker of the master, so the set of triple helices of a fibril depends
@@ -13,8 +13,6 @@ model to a lateral copy. No MODELLER, Chimera, PyMOL session or GROMACS is neede
 """
 
 import asyncio
-import hashlib
-import json
 from pathlib import Path
 
 import numpy as np
@@ -30,9 +28,7 @@ from colbuilder.core.geometry.crystal_builder import CrystalBuilder
 from colbuilder.core.geometry.crystalcontacts import CrystalContacts
 from colbuilder.core.geometry.lattice_growth import (
     REFERENCE_PDB_NAME,
-    REPORT_NAME,
     grow_lattice_from_sites,
-    lattice_fingerprint,
     normalize_sites,
     write_reference_pdb,
     z_shift_margin,
@@ -219,25 +215,18 @@ def test_unrestricted_lattice_depends_on_the_additional_crosslink(inputs):
 
 def test_restricted_lattice_is_independent_of_the_additional_crosslink(inputs, tmp_path):
     reference = lattice(unrestricted(inputs["base"], inputs["contacts"]))
-    fingerprints = set()
     for name in ("base", "age", "age_other"):
-        system, _, report = restricted(
+        system, _, summary = restricted(
             inputs[name], inputs["contacts"], BASE_SITES, tmp_path / name
         )
         assert lattice(system) == reference
-        fingerprints.add(json.dumps(report["lattice_sha256"], sort_keys=True))
-        assert report["raw_contacts_sha256"] == hashlib.sha256(
-            inputs["contacts"].read_bytes()
-        ).hexdigest()
-        assert report["models_raw"] == len(RAW_CELLS)
-        assert report["models_after_growth"] == len(reference)
-        assert (tmp_path / name / REFERENCE_PDB_NAME).is_file()
-        assert json.loads((tmp_path / name / REPORT_NAME).read_text()) == report
-    assert len(fingerprints) == 1
+        assert summary["models_raw"] == len(RAW_CELLS)
+        assert summary["models_after_growth"] == len(reference)
+        assert list((tmp_path / name).iterdir()) == []  # the reference PDB is temporary
 
 
 def test_restricted_lattice_is_populated_with_the_complete_master(inputs, tmp_path):
-    system, connect, report = restricted(
+    system, connect, summary = restricted(
         inputs["age"], inputs["contacts"], BASE_SITES, tmp_path / "w"
     )
     by_cell = {cell: model_id for model_id, cell, _ in lattice(system)}
@@ -253,8 +242,7 @@ def test_restricted_lattice_is_populated_with_the_complete_master(inputs, tmp_pa
     )
     # ... and never adds one: (0, -1, 0) would pair the LGX of (0, 0, 0)
     assert (0, -1, 0) not in by_cell
-    assert sorted(report["markers_not_driving_growth"]) == ["300.C", "500.A"]
-    assert lattice_fingerprint(system) == report["lattice_sha256"]
+    assert sorted(summary["markers_not_driving_growth"]) == ["300.C", "500.A"]
 
 
 def test_z_shift_margin(inputs, tmp_path):
@@ -268,8 +256,8 @@ def test_z_shift_margin(inputs, tmp_path):
     assert margin(write_master(tmp_path / "shifted.pdb", dz=349.0)) == pytest.approx(1.0)
     assert z_shift_margin(Crystal(str(inputs["base"].with_suffix(""))), []) is None
 
-    _, _, report = restricted(inputs["age"], inputs["contacts"], BASE_SITES, tmp_path / "w")
-    assert report["z_shift_margin_A"] == pytest.approx(350.0)
+    _, _, summary = restricted(inputs["age"], inputs["contacts"], BASE_SITES, tmp_path / "w")
+    assert summary["z_shift_margin_A"] == pytest.approx(350.0)
 
 
 def test_z_shift_margin_in_a_triclinic_cell(tmp_path):
@@ -312,8 +300,8 @@ def test_z_shift_margin_in_a_triclinic_cell(tmp_path):
 def test_sites_may_be_given_as_one_string(inputs, tmp_path):
     info = write_reference_pdb(inputs["age"], "10.A - 900.B", tmp_path / "ref.pdb")
     assert list(info["markers_per_site"]) == BASE_SITES
-    system, _, report = restricted(inputs["age"], inputs["contacts"], "10.A 900.B", tmp_path / "w")
-    assert report["lattice_growth_sites"] == BASE_SITES
+    system, _, summary = restricted(inputs["age"], inputs["contacts"], "10.A 900.B", tmp_path / "w")
+    assert summary["lattice_growth_sites"] == BASE_SITES
     assert lattice(system) == lattice(unrestricted(inputs["base"], inputs["contacts"]))
 
 
@@ -363,14 +351,13 @@ def test_crystal_builder_route(inputs, tmp_path, monkeypatch):
     )
     assert connect.connect_file.name == "connect_from_colbuilder"
     geometry_dir = tmp_path / "restricted" / ".tmp" / "geometry_gen"
-    assert (geometry_dir / REPORT_NAME).is_file()
+    assert not (geometry_dir / REFERENCE_PDB_NAME).exists()  # nothing is left behind
     assert system.crystal.pdb_file == inputs["age"].with_suffix("")
 
     (system, crystalcontacts, _), _ = build_with_crystal_builder(
         inputs["age"], inputs["contacts"], tmp_path / "default", monkeypatch, None
     )
     assert lattice(system) == default  # without the key nothing changes
-    assert not (tmp_path / "default" / ".tmp" / "geometry_gen" / REPORT_NAME).exists()
 
 
 def test_crystal_builder_route_reports_a_site_without_marker(inputs, tmp_path, monkeypatch):
@@ -378,6 +365,7 @@ def test_crystal_builder_route_reports_a_site_without_marker(inputs, tmp_path, m
         build_with_crystal_builder(
             inputs["base"], inputs["contacts"], tmp_path / "w", monkeypatch, AGE_SITES
         )
+    assert not (tmp_path / "w" / ".tmp" / "geometry_gen" / REFERENCE_PDB_NAME).exists()
 
 
 def test_crystal_contacts_file_route(inputs, tmp_path):
@@ -432,36 +420,7 @@ def test_mixer_route(inputs, tmp_path, monkeypatch):
         )
         assert lattice(system) == expected
         assert crystalcontacts.crystalcontacts_file == "crystalcontacts_from_colbuilder_opt"
-        assert (work_dir / REPORT_NAME).is_file() == bool(sites)
-
-
-def test_a_run_without_the_key_removes_a_stale_report(inputs, tmp_path, monkeypatch):
-    # geometry route, same working directory twice: first with the key, then without
-    build_with_crystal_builder(
-        inputs["age"], inputs["contacts"], tmp_path / "geometry", monkeypatch, BASE_SITES
-    )
-    geometry_dir = tmp_path / "geometry" / ".tmp" / "geometry_gen"
-    assert (geometry_dir / REPORT_NAME).is_file()
-    assert (geometry_dir / REFERENCE_PDB_NAME).is_file()
-    build_with_crystal_builder(
-        inputs["age"], inputs["contacts"], tmp_path / "geometry", monkeypatch, None
-    )
-    assert not (geometry_dir / REPORT_NAME).exists()
-    assert not (geometry_dir / REFERENCE_PDB_NAME).exists()
-
-    # mix route
-    work_dir = tmp_path / "mix"
-    work_dir.mkdir()
-    master = work_dir / "age.pdb"
-    master.write_text(inputs["age"].read_text())
-    monkeypatch.chdir(work_dir)
-    for sites in (BASE_SITES, None):
-        CrosslinkMixer()._build_from_contactdistance(
-            work_dir, str(master.with_suffix("")), 50, (1, 1, 1), None, FakeChimera(),
-            Crystal(str(master.with_suffix(""))), lattice_growth_sites=sites,
-        )
-        assert (work_dir / REPORT_NAME).is_file() == bool(sites)
-        assert (work_dir / REFERENCE_PDB_NAME).is_file() == bool(sites)
+        assert not (work_dir / REFERENCE_PDB_NAME).exists()
 
 
 class StopBeforeCut(Exception):

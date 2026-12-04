@@ -3,28 +3,23 @@
 """
 Site-restricted lattice growth (``lattice_growth_sites``).
 
-Why
----
 The crystal-contacts optimizer (``optimize.py``) adds lattice copies of the
 triple helix wherever a crosslink marker of the current models has its partner
 on a lattice site that is not part of the system yet. Every marker of the
 master drives this growth, so the set of triple helices of a fibril depends on
-its crosslink chemistry: an additional crosslink that connects two molecules
-which the base network does not connect (a new lattice vector) pulls extra
-helices into the system. After the fibril is cut to length, some of them
-survive as short capped pieces that no longer carry the crosslink they were
-added for.
+its crosslinks: an additional crosslink that connects two molecules which the
+terminal crosslinks do not connect pulls extra helices into the system, and
+after the fibril is cut to length some of them survive as short capped pieces
+without the crosslink they were added for.
 
-What
-----
 With ``lattice_growth_sites`` the lattice is grown for the listed crosslink
 sites only (``<resid>.<chain>``, e.g. the enzymatic N- and C-terminal sites):
 
-1. a *reference* PDB is written from the (already translated) master. It holds
-   the CRYST1 record and the residues at the listed sites, nothing else;
+1. a temporary reference PDB is written from the (already translated) master.
+   It holds the CRYST1 record and the residues at the listed sites;
 2. the unchanged optimizer runs on a reference system built from that PDB and
-   from the same raw crystal contacts. It therefore sees the markers at the
-   listed sites only;
+   from the same raw crystal contacts, so it sees the markers at the listed
+   sites only;
 3. the resulting lattice (model ids, unit cells, translations, in the same
    order) is populated with the complete master, and connectivity is computed
    with all markers.
@@ -32,34 +27,18 @@ sites only (``<resid>.<chain>``, e.g. the enzymatic N- and C-terminal sites):
 Crosslinks at any other site are then formed only between models that are
 already part of the lattice. A marker whose partner site is not in the lattice
 stays unpaired and is handled by the existing unpaired-marker detection, like
-any marker at the fibril boundary.
+any marker at the fibril boundary. If the listed sites cover every marker of
+the master, the result is identical to the unrestricted optimizer.
 
-If the listed sites cover every marker of the master, the result is identical
-to the unrestricted optimizer. The optimizer, the connectivity criterion and
-the fibril cut are not modified.
-
-What the lattice still depends on
----------------------------------
-Three inputs decide the grown lattice: the raw crystal contacts, the markers at
-the listed sites, and the position of the master along z.
-
-* The raw contacts are computed by Chimera on the complete master, so an atom
-  of an additional crosslink that lies right at ``contact_distance`` could add
-  or drop a raw copy.
-* The builders place the master at a z that depends on all its atoms, and one
-  step of the optimizer uses absolute positions (see ``z_shift_margin``).
-
-Masters that share the backbone and the markers at the listed sites normally
-agree on all three, and then they get the same lattice whatever else they
-carry. The report written next to the reference PDB records the evidence:
-``raw_contacts_sha256``, ``lattice_sha256`` and ``z_shift_margin_A``. Builds
-that must share the lattice should be compared on the first two.
+Besides the markers at the listed sites, the grown lattice depends on the raw
+crystal contacts (computed on the complete master) and on the position of the
+master along z (see ``z_shift_margin``). Masters that share the backbone and
+the markers at the listed sites normally agree on both and then get the same
+lattice, whatever else they carry.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
@@ -79,7 +58,6 @@ LOG = setup_logger(__name__)
 SiteKey = Tuple[str, str]  # (residue number, chain id)
 
 REFERENCE_PDB_NAME = "lattice_growth_reference.pdb"
-REPORT_NAME = "lattice_growth_report.json"
 # Warn if a shift of the master along z below this value (Angstrom) could change
 # the lattice growth (see z_shift_margin). Masters that differ only by additional
 # crosslinks are placed within about 1 A of each other along z.
@@ -135,30 +113,6 @@ def _site_list(sites: Union[str, Sequence[str]]) -> List[str]:
 
 def _site_keys(sites: Union[str, Sequence[str]]) -> List[SiteKey]:
     return [tuple(site.split(".")) for site in _site_list(sites)]  # type: ignore[misc]
-
-
-def remove_stale_outputs(work_dir: Union[str, Path]) -> None:
-    """
-    Remove the reference PDB and the report of an earlier run from ``work_dir``.
-
-    Called before a site-restricted growth and by the builders when the lattice
-    is grown without ``lattice_growth_sites``, so that a report left behind by
-    an earlier run in the same directory cannot be taken for this run's.
-    """
-    for name in (REFERENCE_PDB_NAME, REPORT_NAME):
-        try:
-            (Path(work_dir) / name).unlink()
-        except FileNotFoundError:
-            pass
-        except OSError as exc:
-            LOG.warning(f"Could not remove stale {name}: {exc}")
-
-
-def _file_sha256(path: Union[str, Path]) -> Optional[str]:
-    try:
-        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-    except OSError:
-        return None
 
 
 def _marker_signature(marker: Any) -> Tuple[str, str, str, str, Tuple[float, ...]]:
@@ -247,7 +201,6 @@ def write_reference_pdb(
             )
 
     return {
-        "reference_pdb": str(reference_pdb),
         "markers_per_site": markers_per_site,
         "markers_not_driving_growth": other_markers,
     }
@@ -312,26 +265,6 @@ def _connect_system(
     return connect
 
 
-def lattice_fingerprint(system: System) -> Dict[str, str]:
-    """
-    Fingerprints of a lattice.
-
-    ``sites`` depends on the set of unit cells only; ``ids`` also on the model
-    ids and their order. Two builds with the same ``ids`` fingerprint have the
-    same models at the same lattice sites.
-    """
-    cells = [
-        (float(model_id), tuple(int(round(float(x))) for x in system.get_model(model_id=model_id).unit_cell))
-        for model_id in system.get_models()
-    ]
-    by_site = "\n".join(" ".join(str(x) for x in cell) for cell in sorted(c for _, c in cells))
-    by_id = "\n".join(f"{mid:.1f} " + " ".join(str(x) for x in cell) for mid, cell in cells)
-    return {
-        "sites": hashlib.sha256(by_site.encode()).hexdigest(),
-        "ids": hashlib.sha256(by_id.encode()).hexdigest(),
-    }
-
-
 def grow_lattice_from_sites(
     crystal: Crystal,
     crystalcontacts: Any,
@@ -349,35 +282,38 @@ def grow_lattice_from_sites(
         connect_file: Connect file path stored in the returned ``Connect``.
         solution_space: Solution space of the optimizer.
         sites: Crosslink sites (``<resid>.<chain>``) allowed to add models.
-        work_dir: Directory for the reference PDB and the report.
+        work_dir: Directory for the temporary reference PDB.
 
     Returns:
         The system on the grown lattice, populated with the complete master
-        and connected with all its markers; its ``Connect`` object; a report.
+        and connected with all its markers; its ``Connect`` object; a summary
+        (sites, markers per site, number of models before and after).
     """
     work_dir = Path(work_dir)
     work_dir.mkdir(parents=True, exist_ok=True)
-    remove_stale_outputs(work_dir)
     normalized = _site_list(sites)
 
     master_pdb = Path(crystal.pdb_file).with_suffix(".pdb")
     reference_pdb = work_dir / REFERENCE_PDB_NAME
-    report = write_reference_pdb(master_pdb, normalized, reference_pdb)
+    try:
+        summary = write_reference_pdb(master_pdb, normalized, reference_pdb)
 
-    # The optimizer only ever sees the markers at the listed sites.
-    reference_crystal = Crystal(str(reference_pdb.with_suffix("")))
-    margin = z_shift_margin(
-        reference_crystal, crosslink_module.read_crosslink(pdb_file=reference_pdb)
-    )
-    raw_contacts_sha256 = _file_sha256(
-        Path(str(crystalcontacts.crystalcontacts_file)).with_suffix(".txt")
-    )
-    reference_system = _build_system(reference_crystal, crystalcontacts)
-    models_raw = reference_system.get_size()
-    reference_connect = _connect_system(reference_system, None)
-    reference_system = Optimizer(
-        system=reference_system, solution_space=solution_space
-    ).run_optimize(system=reference_system, connect=reference_connect)
+        # The optimizer only ever sees the markers at the listed sites.
+        reference_crystal = Crystal(str(reference_pdb.with_suffix("")))
+        margin = z_shift_margin(
+            reference_crystal, crosslink_module.read_crosslink(pdb_file=reference_pdb)
+        )
+        reference_system = _build_system(reference_crystal, crystalcontacts)
+        models_raw = reference_system.get_size()
+        reference_connect = _connect_system(reference_system, None)
+        reference_system = Optimizer(
+            system=reference_system, solution_space=solution_space
+        ).run_optimize(system=reference_system, connect=reference_connect)
+    finally:
+        try:
+            reference_pdb.unlink()
+        except OSError:
+            pass
 
     # Same ids, unit cells and translations, in the same order, with the
     # complete master: every marker takes part in the connectivity.
@@ -394,38 +330,28 @@ def grow_lattice_from_sites(
         )
     connect = _connect_system(system, connect_file)
 
-    report.update(
+    summary.update(
         {
             "lattice_growth_sites": normalized,
-            "master_pdb": str(master_pdb),
-            "raw_contacts_sha256": raw_contacts_sha256,
             "models_raw": models_raw,
             "models_after_growth": system.get_size(),
             "models_added": system.get_size() - models_raw,
-            "lattice_sha256": lattice_fingerprint(system),
             "z_shift_margin_A": None if margin is None else round(margin, 3),
         }
     )
-    try:
-        with open(work_dir / REPORT_NAME, "w") as handle:
-            json.dump(report, handle, indent=1)
-            handle.write("\n")
-    except OSError as exc:  # the report is informative only
-        LOG.warning(f"Could not write {REPORT_NAME}: {exc}")
-
     LOG.info(
         f"Lattice growth restricted to {len(normalized)} site(s) "
         f"({' '.join(normalized)}): {models_raw} -> {system.get_size()} models"
     )
-    if report["markers_not_driving_growth"]:
+    if summary["markers_not_driving_growth"]:
         LOG.info(
             "Markers that do not add models: "
-            + " ".join(sorted(report["markers_not_driving_growth"]))
+            + " ".join(sorted(summary["markers_not_driving_growth"]))
         )
     if margin is not None and margin < Z_SHIFT_WARNING:
         LOG.warning(
             f"The lattice growth is sensitive to the z position of the master: a shift "
-            f"of {margin:.2f} A changes the search for missing partners. Compare "
-            f"lattice_sha256 in {REPORT_NAME} between builds that must share the lattice."
+            f"of {margin:.2f} A changes the search for missing partners. Check that "
+            f"builds that must share the lattice have the same crystal contacts."
         )
-    return system, connect, report
+    return system, connect, summary

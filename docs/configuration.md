@@ -250,13 +250,9 @@ lattice_growth_sites: "9.C - 5.B - 944.B - 1046.C - 1046.A - 103.C"
 2. the markers at the listed sites;
 3. the position of the PDB along z. ColBuilder places the PDB at a z that depends on all its atoms, and the optimizer centres its search for a missing partner on the unit cell of the marker position.
 
-Input PDBs that share the backbone and the markers at the listed sites normally agree on all three, and then they give the same lattice (same model ids, same positions) whatever additional crosslinks they carry. This is not enforced: check it.
+Input PDBs that share the backbone and the markers at the listed sites normally agree on all three, and then they give the same lattice (same model ids, same positions) whatever additional crosslinks they carry. This is not enforced. Two builds have the same lattice if their crystal-contacts files in the temporary geometry or mixing directory are equal (`crystalcontacts_from_colbuilder.txt` before the growth, `crystalcontacts_from_colbuilder_opt.txt` after it).
 
-**Checking a build.** The reference PDB used for the growth (`lattice_growth_reference.pdb`) and a report (`lattice_growth_report.json`) are written to the temporary geometry or mixing directory, and the log contains the line `Lattice growth restricted to ...`.
-
-- `raw_contacts_sha256` and `lattice_sha256` must be equal between builds that have to share the lattice (`lattice_sha256.ids` covers model ids and unit cells before the cut).
-- `z_shift_margin_A` is the smallest shift of the PDB along z that could change the growth; ColBuilder warns below 2 Å.
-- A run without the key removes a report left in the same directory by an earlier run. An unknown or misspelled key is ignored without a message, like any other unknown key: if the report or the log line is missing, the key was not applied.
+The log reports the growth with the line `Lattice growth restricted to ... : <n> -> <m> models`, and warns if a shift of the PDB along z below 2 Å could change it. An unknown or misspelled key is ignored without a message, like any other unknown key: if that log line is missing, the key was not applied.
 
 ## Mixing and Replacement Parameters
 

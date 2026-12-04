@@ -344,11 +344,10 @@ lattice_growth_sites: "9.C - 5.B - 944.B - 1046.C - 1046.A - 103.C"
   like any unpaired marker at the fibril boundary.
 - Input PDBs with the same backbone and the same crosslinks at the listed sites normally
   give the same triple helices (number, positions, caps), whatever additional crosslinks
-  they carry. To check it, compare `raw_contacts_sha256` and `lattice_sha256` in
-  `lattice_growth_report.json`, written to the temporary geometry (or mixing) directory.
+  they carry.
 - Without the key every crosslink adds helices, as before. The key also applies to
-  mixing mode. A misspelled key is ignored without a message, like any unknown key: if
-  the report is missing, the key was not applied.
+  mixing mode. A misspelled key is ignored without a message, like any unknown key: the
+  log line `Lattice growth restricted to ...` confirms that the key was applied.
 
 Example (rat, PYD at both termini, `contact_distance: 50`, `fibril_length: 335`): the
 fibril has 191 triple helices with or without the additional glucosepane

@@ -14,10 +14,7 @@ from colbuilder.core.geometry.caps import Caps
 from colbuilder.core.geometry.crystalcontacts import CrystalContacts
 from colbuilder.core.geometry.mix import Mix
 from colbuilder.core.geometry.optimize import Optimizer
-from colbuilder.core.geometry.lattice_growth import (
-    grow_lattice_from_sites,
-    remove_stale_outputs,
-)
+from colbuilder.core.geometry.lattice_growth import grow_lattice_from_sites
 from colbuilder.core.geometry.unpaired_crosslinks import UnpairedCrosslinkFinder
 from colbuilder.core.geometry.backbone import preserve_backbone
 from colbuilder.core.geometry.crosslink_network import active_caps
@@ -156,9 +153,6 @@ class CrosslinkMixer:
             and system.get_model(model_id=model_id).crosslink
             for model_id in system.get_models()
         )
-
-        if not lattice_growth_sites:
-            remove_stale_outputs(path_wd)
 
         if lattice_growth_sites:
             LOG.info("     Optimizing system (lattice growth restricted to listed sites)")

@@ -32,7 +32,7 @@ from .connect import Connect
 from .caps import Caps
 from .optimize import Optimizer
 from .chimera import Chimera
-from .lattice_growth import grow_lattice_from_sites, remove_stale_outputs
+from .lattice_growth import grow_lattice_from_sites
 from . import crosslink
 
 LOG = setup_logger(__name__)
@@ -425,8 +425,6 @@ class CrystalBuilder:
             # With lattice_growth_sites only the markers at the listed sites may
             # add models; without it every marker does (previous behaviour).
             growth_sites = getattr(config, "lattice_growth_sites", None)
-            if not growth_sites:
-                remove_stale_outputs(geometry_dir)
             if growth_sites or self._needs_optimization(system):
                 LOG.info(f"{Fore.BLUE}Optimizing system{Style.RESET_ALL}")
                 if growth_sites:
@@ -520,8 +518,6 @@ class CrystalBuilder:
             system, connect = await self._connect_system(system, str(connect_file))
 
             growth_sites = getattr(config, "lattice_growth_sites", None)
-            if not (growth_sites and config.crystalcontacts_optimize):
-                remove_stale_outputs(geometry_dir)
             if growth_sites and not config.crystalcontacts_optimize:
                 LOG.warning(
                     "lattice_growth_sites is ignored: the lattice is read from "
@@ -735,7 +731,7 @@ class CrystalBuilder:
             connect_file: Connection file path
             solution_space: Optimization parameters
             sites: Crosslink sites ('<resid>.<chain>') allowed to add models
-            work_dir: Directory for the reference PDB and the report
+            work_dir: Directory for the temporary reference PDB
 
         Returns:
             Tuple containing the system on the grown lattice and its connections
