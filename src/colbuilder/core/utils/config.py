@@ -228,6 +228,16 @@ class ColbuilderConfig(BaseModel):
     solution_space: Union[List[float], Tuple[float, float, float]] = Field(
         default=(1, 1, 1), description="Solution space"
     )
+    lattice_growth_sites: Optional[List[str]] = Field(
+        default=None,
+        description=(
+            "Crosslink sites ('<resid>.<chain>', e.g. '9.C 5.B 944.B') whose markers "
+            "may add triple helices to the lattice in the crystal-contacts optimizer. "
+            "Markers at any other site never add helices: they are crosslinked only "
+            "between helices already present. Default None: every marker drives the "
+            "lattice growth (previous behaviour)."
+        ),
+    )
     pdb_first_line: Optional[str] = Field(
         default="CRYST1   39.970   26.950  677.900  89.24  94.59 105.58 P 1           2",
         description="Crystal contacts information",
@@ -550,7 +560,19 @@ class ColbuilderConfig(BaseModel):
         if isinstance(value, list):
             return tuple(value)
         return value
-    
+
+    @field_validator("lattice_growth_sites", mode="before")
+    def validate_lattice_growth_sites(cls, value):
+        """Normalize the lattice growth sites to a list of '<resid>.<chain>'."""
+        # Imported here: the geometry package must not be a dependency of the
+        # configuration module at import time.
+        from colbuilder.core.geometry.lattice_growth import normalize_sites
+
+        try:
+            return normalize_sites(value)
+        except ValueError as e:
+            raise ConfigurationError(str(e), error_code="CFG_ERR_006")
+
     @field_validator("crosslink_copies")
     def validate_crosslink_copies(cls, value: List[str]) -> List[str]:
         """Validate crosslink copies - must be exactly 2 valid translation names."""

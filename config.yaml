@@ -129,6 +129,14 @@ crystalcontacts_optimize: false # Optimize crystal-contact packing (slower, bett
 # solution space explored during contact generation. Default (1, 1, 1).
 # solution_space: [1, 1, 1]
 
+# Crosslink sites ("<resid>.<chain>") whose markers may add triple helices to the
+# lattice during the optimization. Crosslinks at other sites (e.g. an additional
+# AGE crosslink) are then formed only between helices already present, so that
+# input PDBs with the same backbone get the same triple helices whatever
+# additional crosslinks they carry (conditions and checks: docs/configuration.md).
+# Default null: every marker adds helices.
+# lattice_growth_sites: "9.C - 5.B - 944.B - 1046.C - 1046.A - 103.C"
+
 # CRYST1 record used to seed crystal contacts when none is present in the input.
 # Override only if you know your unit cell differs from the collagen default.
 # pdb_first_line: "CRYST1   39.970   26.950  677.900  89.24  94.59 105.58 P 1           2"

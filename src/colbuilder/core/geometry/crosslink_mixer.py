@@ -14,6 +14,10 @@ from colbuilder.core.geometry.caps import Caps
 from colbuilder.core.geometry.crystalcontacts import CrystalContacts
 from colbuilder.core.geometry.mix import Mix
 from colbuilder.core.geometry.optimize import Optimizer
+from colbuilder.core.geometry.lattice_growth import (
+    grow_lattice_from_sites,
+    remove_stale_outputs,
+)
 from colbuilder.core.geometry.unpaired_crosslinks import UnpairedCrosslinkFinder
 from colbuilder.core.geometry.backbone import preserve_backbone
 from colbuilder.core.geometry.crosslink_network import active_caps
@@ -118,8 +122,14 @@ class CrosslinkMixer:
         crystalcontacts_file: Optional[str],
         chimera: Chimera,
         crystal: Crystal,
+        lattice_growth_sites: Optional[List[str]] = None,
     ) -> Tuple[System, CrystalContacts, Connect]:
-        """Build system from contact distance."""
+        """Build system from contact distance.
+
+        With ``lattice_growth_sites`` only the markers at the listed sites may
+        add models to the lattice (see lattice_growth.py); without it every
+        marker does (previous behaviour).
+        """
         path_pdb_file = path_wd / pdb_file
         connect_file = "connect_from_colbuilder"
 
@@ -147,7 +157,21 @@ class CrosslinkMixer:
             for model_id in system.get_models()
         )
 
-        if has_crosslinks:
+        if not lattice_growth_sites:
+            remove_stale_outputs(path_wd)
+
+        if lattice_growth_sites:
+            LOG.info("     Optimizing system (lattice growth restricted to listed sites)")
+            system, connect, _ = grow_lattice_from_sites(
+                crystal=crystal,
+                crystalcontacts=crystalcontacts,
+                connect_file=connect_file,
+                solution_space=solution_space,
+                sites=lattice_growth_sites,
+                work_dir=path_wd,
+            )
+            crystalcontacts.crystalcontacts_file = self.crystalcontacts_file + "_opt"
+        elif has_crosslinks:
             LOG.info("     Optimizing system")
             optimizer = Optimizer(system=system, solution_space=solution_space)
             system = optimizer.run_optimize(system=system, connect=connect)
@@ -405,6 +429,7 @@ class CrosslinkMixer:
                     None,
                     chimera,
                     crystal,
+                    lattice_growth_sites=getattr(config, "lattice_growth_sites", None),
                 )
 
                 LOG.debug(f"Writing {crystalcontacts.crystalcontacts_file}")

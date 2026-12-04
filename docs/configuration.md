@@ -211,6 +211,7 @@ These parameters control the generation of the microfibril structure.
 | `crystalcontacts_file` | string, null | null | File with crystal contacts information |
 | `connect_file` | string, null | null | File with connection information |
 | `crystalcontacts_optimize` | boolean | false | Optimize crystal contacts during generation |
+| `lattice_growth_sites` | list of strings, string, null | null | Crosslink sites (`<resid>.<chain>`) whose markers may add triple helices to the lattice; null lets every marker do so |
 
 \* `fibril_length` is required for geometry generation, with one exception: in
 mixing mode (`mix_bool: true`) it defaults to 40.0 nm if not set.
@@ -222,6 +223,40 @@ mixing mode (`mix_bool: true`) it defaults to 40.0 nm if not set.
 - If `crystalcontacts_optimize` is set to true, ColBuilder will attempt to optimize the packing of collagen molecules in a Bravais lattice.
 - If `pdb_file` is provided, the sequence generation stage will be skipped and this PDB will be used as input for geometry generation.
 - **IMPORTANT**: When using additional crosslinks (mutated PDB workflow), run sequence generation separately first, then use its output as `pdb_file` in geometry generation.
+
+### Same triple helices for every crosslink chemistry (`lattice_growth_sites`)
+
+When the system is generated from `contact_distance`, the crystal-contacts optimizer adds lattice copies of the triple helix wherever a crosslink marker has its partner on a lattice site that is not part of the system yet. By default every marker of the input PDB does this, so the number of triple helices depends on the crosslinks: an additional crosslink that connects two molecules which the terminal crosslinks do not connect adds helices, and after the fibril is cut to length some of them can remain as short capped pieces without any crosslink.
+
+`lattice_growth_sites` lists the crosslink sites that are allowed to add helices, normally the N- and C-terminal sites:
+
+```yaml
+n_term_combination: "9.C - 5.B - 944.B"
+c_term_combination: "1046.C - 1046.A - 103.C"
+additional_1_combination: "523.A - 286.C"
+lattice_growth_sites: "9.C - 5.B - 944.B - 1046.C - 1046.A - 103.C"
+```
+
+- The lattice is grown for the markers at the listed sites only. Crosslinks at any other site are formed between helices that are already present; a marker whose partner helix is not in the lattice is treated like any unpaired marker at the fibril boundary. It is detected after the cut and replaced by the standard residue, unless the same run requests a replacement of its own (`ratio_replace` in random mode, `replace_file` or `manual_replacements`): then ColBuilder only warns about the unpaired markers, as it does without this key.
+- If the listed sites cover every marker of the PDB, the result is identical to the default.
+- A list (`["9.C", "5.B"]`) or one string is accepted; sites may be separated by blanks, commas or ` - `.
+- Every listed site must carry a crosslink marker in the input PDB, otherwise generation stops: a silently ignored site would change the lattice.
+- In mixing mode the lattice is built from the first file of `files_mix`, with the same rule.
+- The key has no effect when the lattice is read from `crystalcontacts_file` without `crystalcontacts_optimize`.
+
+**What the lattice still depends on.** With the key, three inputs decide the lattice:
+
+1. the raw crystal contacts, which Chimera computes on the complete input PDB at `contact_distance` (an atom of an additional crosslink lying right at that distance could add or drop a raw copy);
+2. the markers at the listed sites;
+3. the position of the PDB along z. ColBuilder places the PDB at a z that depends on all its atoms, and the optimizer centres its search for a missing partner on the unit cell of the marker position.
+
+Input PDBs that share the backbone and the markers at the listed sites normally agree on all three, and then they give the same lattice (same model ids, same positions) whatever additional crosslinks they carry. This is not enforced: check it.
+
+**Checking a build.** The reference PDB used for the growth (`lattice_growth_reference.pdb`) and a report (`lattice_growth_report.json`) are written to the temporary geometry or mixing directory, and the log contains the line `Lattice growth restricted to ...`.
+
+- `raw_contacts_sha256` and `lattice_sha256` must be equal between builds that have to share the lattice (`lattice_sha256.ids` covers model ids and unit cells before the cut).
+- `z_shift_margin_A` is the smallest shift of the PDB along z that could change the growth; ColBuilder warns below 2 Å.
+- A run without the key removes a report left in the same directory by an earlier run. An unknown or misspelled key is ignored without a message, like any other unknown key: if the report or the log line is missing, the key was not applied.
 
 ## Mixing and Replacement Parameters
 

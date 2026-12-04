@@ -32,6 +32,7 @@ from .connect import Connect
 from .caps import Caps
 from .optimize import Optimizer
 from .chimera import Chimera
+from .lattice_growth import grow_lattice_from_sites, remove_stale_outputs
 from . import crosslink
 
 LOG = setup_logger(__name__)
@@ -421,11 +422,26 @@ class CrystalBuilder:
 
             system, connect = await self._connect_system(system, str(connect_file))
 
-            if self._needs_optimization(system):
+            # With lattice_growth_sites only the markers at the listed sites may
+            # add models; without it every marker does (previous behaviour).
+            growth_sites = getattr(config, "lattice_growth_sites", None)
+            if not growth_sites:
+                remove_stale_outputs(geometry_dir)
+            if growth_sites or self._needs_optimization(system):
                 LOG.info(f"{Fore.BLUE}Optimizing system{Style.RESET_ALL}")
-                system = await self._optimize_system(
-                    system, connect, config.solution_space
-                )
+                if growth_sites:
+                    system, connect = self._grow_lattice_from_sites(
+                        crystal,
+                        crystalcontacts,
+                        str(connect_file),
+                        config.solution_space,
+                        growth_sites,
+                        geometry_dir,
+                    )
+                else:
+                    system = await self._optimize_system(
+                        system, connect, config.solution_space
+                    )
 
                 optimized_crystalcontacts_file = crystalcontacts_file.with_name(
                     f"{crystalcontacts_file.stem}_opt"
@@ -503,11 +519,30 @@ class CrystalBuilder:
             LOG.info(f"Connecting system")
             system, connect = await self._connect_system(system, str(connect_file))
 
+            growth_sites = getattr(config, "lattice_growth_sites", None)
+            if not (growth_sites and config.crystalcontacts_optimize):
+                remove_stale_outputs(geometry_dir)
+            if growth_sites and not config.crystalcontacts_optimize:
+                LOG.warning(
+                    "lattice_growth_sites is ignored: the lattice is read from "
+                    "crystalcontacts_file and crystalcontacts_optimize is false"
+                )
+
             if config.crystalcontacts_optimize:
                 LOG.info(f"{Fore.BLUE}Optimizing system{Style.RESET_ALL}")
-                system = await self._optimize_system(
-                    system, connect, config.solution_space
-                )
+                if growth_sites:
+                    system, connect = self._grow_lattice_from_sites(
+                        crystal,
+                        crystalcontacts,
+                        str(connect_file),
+                        config.solution_space,
+                        growth_sites,
+                        geometry_dir,
+                    )
+                else:
+                    system = await self._optimize_system(
+                        system, connect, config.solution_space
+                    )
                 optimized_path = str(crystalcontacts_file) + "_opt"
                 crystalcontacts.crystalcontacts_file = optimized_path
                 LOG.info(f"Using optimized crystalcontacts file: {optimized_path}")
@@ -676,6 +711,57 @@ class CrystalBuilder:
             LOG.debug("System has no crosslinks, optimization not needed")
 
         return needs_opt
+
+    def _grow_lattice_from_sites(
+        self,
+        crystal: Crystal,
+        crystalcontacts: CrystalContacts,
+        connect_file: str,
+        solution_space: List[float],
+        sites: List[str],
+        work_dir: Path,
+    ) -> Tuple[System, Connect]:
+        """
+        Grow the lattice for the crosslink markers at ``sites`` only.
+
+        The optimizer runs on a reference system that carries only the markers
+        at the listed sites; the resulting lattice is then populated with the
+        complete master (see lattice_growth.py). Markers at other sites never
+        add models.
+
+        Args:
+            crystal: Crystal of the master (already translated)
+            crystalcontacts: Raw crystal contacts
+            connect_file: Connection file path
+            solution_space: Optimization parameters
+            sites: Crosslink sites ('<resid>.<chain>') allowed to add models
+            work_dir: Directory for the reference PDB and the report
+
+        Returns:
+            Tuple containing the system on the grown lattice and its connections
+
+        Raises:
+            GeometryGenerationError: If the lattice growth fails
+        """
+        try:
+            system, connect, _ = grow_lattice_from_sites(
+                crystal=crystal,
+                crystalcontacts=crystalcontacts,
+                connect_file=connect_file,
+                solution_space=solution_space,
+                sites=sites,
+                work_dir=work_dir,
+            )
+            return system, connect
+
+        except Exception as e:
+            LOG.error(f"Site-restricted lattice growth failed: {str(e)}")
+            raise GeometryGenerationError(
+                message="Site-restricted lattice growth failed",
+                original_error=e,
+                error_code="GEO_ERR_002",
+                context={"lattice_growth_sites": list(sites)},
+            )
 
     async def _optimize_system(
         self, system: System, connect: Connect, solution_space: List[float]
