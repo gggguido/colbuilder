@@ -29,6 +29,7 @@
 - [📖 Usage Guide](#-usage-guide)
   - [Basic Usage](#basic-usage)
   - [Configuration Options](#configuration-options)
+  - [Same triple helices whatever the additional crosslinks](#same-triple-helices-whatever-the-additional-crosslinks)
   - [Example Workflows](#example-workflows)
 - [📚 Documentation](#-documentation)
 - [🤝 Contributing](#-contributing)
@@ -318,6 +319,44 @@ close contacts and silently removed force-field angles (since 18/10/2026).
   martinize2; and with `TOP_MART_002` if any model failed instead of writing an incomplete
   fibril topology.
 
+### Same triple helices whatever the additional crosslinks
+
+When the fibril is generated from `contact_distance`, ColBuilder adds lattice copies of
+the triple helix wherever a crosslink marker has its partner outside the system. By
+default every crosslink does this. An additional (AGE) crosslink that connects two
+molecules which the terminal crosslinks do not connect therefore adds triple helices,
+and after the fibril is cut to length some of them remain as short capped pieces without
+any crosslink: the number of collagen molecules depends on the additional crosslinks.
+
+The optional key `lattice_growth_sites` lists the crosslink sites (`<resid>.<chain>`)
+that are allowed to add triple helices, normally the enzymatic N- and C-terminal sites:
+
+```yaml
+n_term_combination: "9.C - 5.B - 944.B"
+c_term_combination: "1046.C - 1046.A - 103.C"
+additional_1_combination: "523.A - 286.C"
+lattice_growth_sites: "9.C - 5.B - 944.B - 1046.C - 1046.A - 103.C"
+```
+
+- The lattice is grown for the crosslinks at the listed sites only. Every other
+  crosslink is formed between triple helices that are already present; a marker whose
+  partner helix is not in the fibril is replaced by the standard residue (Lys or Arg),
+  like any unpaired marker at the fibril boundary.
+- Input PDBs with the same backbone and the same crosslinks at the listed sites normally
+  give the same triple helices (number, positions, caps), whatever additional crosslinks
+  they carry. To check it, compare `raw_contacts_sha256` and `lattice_sha256` in
+  `lattice_growth_report.json`, written to the temporary geometry (or mixing) directory.
+- Without the key every crosslink adds helices, as before. The key also applies to
+  mixing mode. A misspelled key is ignored without a message, like any unknown key: if
+  the report is missing, the key was not applied.
+
+Example (rat, PYD at both termini, `contact_distance: 50`, `fibril_length: 335`): the
+fibril has 191 triple helices with or without the additional glucosepane
+`523.A - 286.C`, and the same glucosepane crosslinks. Without the key the glucosepane
+fibril has 207 helices, 16 of them without any crosslink.
+
+Details: [Configuration Reference](docs/configuration.md#same-triple-helices-for-every-crosslink-chemistry-lattice_growth_sites).
+
 For the **complete reference** of every configuration option (mixing,
 replacement, AGE/mutated-PDB workflow, custom species, all defaults and
 validation rules), see the [Configuration Reference](docs/configuration.md).
@@ -386,6 +425,10 @@ additional_1_type: "Glucosepane"  # must also be declared here: pdb_file above
 fibril_length: 40.0
 contact_distance: 20
 force_field: "amber99"
+# Optional: let only the terminal crosslinks add triple helices, so that the fibril has
+# the same helices as without the Glucosepane (see "Same triple helices whatever the
+# additional crosslinks" above).
+# lattice_growth_sites: "6.B - 9.C - 946.A - 1046.C - 1046.A - 103.C"
 ```
 
 ```bash
