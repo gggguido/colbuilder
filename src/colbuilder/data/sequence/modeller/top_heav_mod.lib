@@ -437,7 +437,9 @@ IC CE   NZ     C14   C13       1.5113  120.4600  175.3200  120.5600    1.4022
 IC NZ   C10    C11   C12       1.4064  120.4000   -0.1900  120.0900    1.3978
 IC NZ   C10    C11   O11       1.3978  120.0500 -178.9800  120.2500    1.4063
 IC C10  CE     NZ    C14       1.4064  120.4900 -176.4600  120.4600    1.4068
-IC CB   CG     CD    OD        1.5400  115.6900  -60.0000  109.3000    1.4200
+! Hyl C5 (CD) stereochemistry: with the lysine chi3 trans (CB-CG-CD-CE ~180),
+! OD at CB-CG-CD-OD = +60 gives the natural (5R)-hydroxylysine; -60 gave 5S.
+IC CB   CG     CD    OD        1.5400  115.6900   60.0000  109.3000    1.4200
 IC CG   CD    *OD    H         0.0000    0.0000  180.0000    0.0000    0.0000 
 
 PRES RLXY       1.00000
@@ -463,9 +465,12 @@ IC CE   NZ     C10   C12       1.5113  120.4900 -175.4900  120.4000    1.4026
 IC CE   NZ     C14   C13       1.5113  120.4600  175.3200  120.5600    1.4022
 IC NZ   C10    C12   C13       1.4064  120.4000   -0.1900  120.0900    1.4063
 IC C10  CE     NZ    C14       1.4064  120.4900 -176.4600  120.4600    1.4068
-IC NZ   CE   CD   OD    1.53   114.38   74.72  109.30  1.42  
-IC CB   CG   CD   OD    1.54   115.69 -178.31  105.17  1.42  
-IC CG   CE  *CD   OD    0.00     0.00  120.00    0.00  0.00  
+! Hyl C5 (CD) stereochemistry, as in RLYX: with the lysine chi3 trans
+! (CB-CG-CD-CE ~180), OD at CB-CG-CD-OD = +60 gives the natural (5R)-hydroxylysine.
+! The previous ICs (CB-CG-CD-OD -178.31 with CG-CD-OD 105.17, NZ-CE-CD-OD 74.72 and
+! the improper CG-CE-*CD-OD 120) were mutually inconsistent and put OD almost on CG.
+IC CB   CG     CD    OD        1.5400  115.6900   60.0000  109.3000    1.4200
+IC CG   CD    *OD    H         0.0000    0.0000  180.0000    0.0000    0.0000 
 
 PRES RLYY       1.00000
 ATOM C10  CA      0.00000

@@ -40,6 +40,8 @@ class Amber:
         self.ff = ff + '.ff' if ff else None
         self.pdb_line_types = ('ATOM  ', 'HETATM', 'ANISOU', 'TER   ')
         self._merged_residue_maps = {}
+        # Crosslink bonds (1-based ITP indices) added to each ITP, by resolved path.
+        self._junction_bonds: Dict[str, List[Tuple[int, int]]] = {}
 
     def get_connected_groups(self) -> List[List[int]]:
         """Group models that are connected together."""
@@ -471,6 +473,7 @@ class Amber:
             self._add_crosslink_bonds(itp_file, valid_bond_data)
 
             self._complete_crosslink_topology(itp_file, valid_bond_data)
+            self._junction_bonds[str(Path(itp_file).resolve())] = sorted(valid_bonds)
             from .crosslink_validation import validate_crosslink_terms
             validate_crosslink_terms(Path(itp_file), [tuple(item['atoms']) for item in valid_bond_data],
                                      Path(self.ff) / 'aminoacids.rtp' if self.ff else None)
@@ -754,6 +757,30 @@ class Amber:
             f"    Completed crosslink topology in {os.path.basename(itp_file)}: "
             f"+{len(new_angles)} angles, +{len(new_diheds)} dihedrals, +{len(new_pairs)} pairs"
         )
+
+    def place_junction_hydrogens(
+        self,
+        itp_file: Union[str, Path],
+        gro_file: Union[str, Path],
+        periodic: bool = False,
+        report_file: Optional[Union[str, Path]] = None,
+    ) -> Optional[Dict]:
+        """Move the hydrogens of crosslink-junction heavy atoms to ideal positions.
+
+        pdb2gmx places them from aminoacids.hdb, which cannot see the crosslink
+        partner in another residue, so they can sit on the partner atom. Uses the
+        crosslink bonds this object added to ``itp_file`` (or, for an ITP written
+        elsewhere, the inter-residue non-peptide bonds found in it) and rewrites
+        only coordinates of ``gro_file``; the topology is unchanged. ``periodic``:
+        partners are taken in their minimum image in the GRO box (periodic cells).
+        See ``colbuilder.core.topology.junction_hydrogens``.
+        """
+        from .junction_hydrogens import reposition_junction_hydrogens_in_gro
+
+        bonds = self._junction_bonds.get(str(Path(itp_file).resolve()))
+        return reposition_junction_hydrogens_in_gro(
+            itp_file, gro_file, junction_bonds=bonds, periodic=periodic,
+            report_file=report_file)
 
     def ensure_posre_include(self, itp_path, group_id):
         """Normalize POSRES include placement."""
@@ -1071,6 +1098,17 @@ async def build_amber99(system: System, config: ColbuilderConfig, file_manager: 
                     crosslink_pairs=crosslink_pairs
                 )
                 amber.ensure_posre_include(working_dir / f'col_{group_id}.itp', group_id)
+                if crosslink_pairs:
+                    # The crosslink topology is complete: put the hydrogens of the
+                    # junction atoms (LY2 CB, LY3 CG, LGX/LZD/LPS/L4Y CE, ...) at
+                    # ideal positions; pdb2gmx could not see the partner residue.
+                    debug_files = config.debug or getattr(config, 'topology_debug', False)
+                    amber.place_junction_hydrogens(
+                        working_dir / f'col_{group_id}.itp',
+                        working_dir / f'col_{group_id}.gro',
+                        report_file=(working_dir / f'col_{group_id}.junction_h.json'
+                                     if debug_files else None),
+                    )
 
                 processed_groups.append((model_type, group_id))
                 LOG.debug(f"    Successfully processed connected group {group} as {molecule_name}")

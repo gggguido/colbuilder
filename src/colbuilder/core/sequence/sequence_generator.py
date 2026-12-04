@@ -36,12 +36,51 @@ from colbuilder.core.utils.files import update_pdb_header, suppress_output
 from colbuilder.core.sequence.alignment import align_sequences
 from colbuilder.core.sequence.modeller import run_modeller
 from colbuilder.core.sequence.mutate_crosslinks import apply_crosslinks
+from colbuilder.core.sequence.stereo_qc import run_stereo_qc
 from colbuilder.core.utils.config import ColbuilderConfig
 from colbuilder.core.utils.files import FileManager
 from colbuilder.core.utils.exceptions import SequenceGenerationError, SystemError
 from colbuilder.core.utils.logger import setup_logger
 
 LOG = setup_logger(__name__)
+
+#: File-name prefixes of structures written by a failed or diagnostic-only run;
+#: they never carry the name of a valid output.
+FAILED_OUTPUT_PREFIX = "FAILED"
+QC_FAILED_OUTPUT_PREFIX = "STEREO_QC_FAILED"
+
+
+def mark_failed_output(pdb_path: Path, prefix: str, reason: str) -> Optional[Path]:
+    """Rename a structure left behind by a failed run and stamp it as unusable.
+
+    The file is renamed to ``<prefix>_<name>`` (so globs for the regular output
+    name do not match it) and REMARK 999 lines stating the failure are put in
+    front of its records. Returns the new path, or None if there was no file.
+    """
+    pdb_path = Path(pdb_path)
+    if not pdb_path.exists() or pdb_path.name.startswith(f"{prefix}_"):
+        return None
+    target = pdb_path.with_name(f"{prefix}_{pdb_path.name}")
+    words, lines, line = reason.split(), [], ""
+    for word in words:
+        if len(line) + len(word) + 1 > 68:
+            lines.append(line)
+            line = word
+        else:
+            line = f"{line} {word}".strip()
+    lines.append(line)
+    remarks = ["REMARK 999 COLBUILDER: DO NOT USE - written by a failed or diagnostic run"]
+    remarks += [f"REMARK 999 {text}" for text in lines[:8] if text]
+    target.write_text("\n".join(remarks) + "\n" + pdb_path.read_text())
+    pdb_path.unlink()
+    LOG.error(f"  Structure from the failed step kept for diagnostics only: {target}")
+    return target
+
+
+def _error_text(error: Exception) -> str:
+    detail = getattr(error, "detail", None)
+    code = getattr(detail, "error_code", None) or "SEQ_ERR"
+    return f"{code}: {getattr(detail, 'message', None) or error}"
 
 
 class SequenceGenerator:
@@ -926,7 +965,8 @@ class SequenceGenerator:
                 optimizer = CrosslinkOptimizer(
                     crosslink_pairs=self._crosslinks,
                     chimera_scripts_dir=chimera_scripts_dir,
-                    crosslink_copies=crosslink_copies
+                    crosslink_copies=crosslink_copies,
+                    seed=self.config.crosslink_optimizer_seed,
                 )
 
                 final_distance, final_output = await optimizer.optimize(
@@ -934,11 +974,18 @@ class SequenceGenerator:
                 )
 
                 update_pdb_header(final_output_path, str(self.config.pdb_first_line))
+                # Reference = the MODELLER model with the crosslink patches, before
+                # the optimizer: bond angles at CA already outside the window there
+                # are reported, not failed, unless the optimizer moved them.
+                final_output_path = self._stereo_qc(
+                    final_output_path, self._crosslinks, crosslink_copies,
+                    reference_pdb=dis_output_path, allow_preexisting_tau=True)
 
                 self._state.update({
                     "optimization_distance": final_distance,
                     "optimization_attempts": optimizer.state.attempt_number,
-                    "crosslink_copies_used": crosslink_copies 
+                    "crosslink_copies_used": crosslink_copies,
+                    "crosslink_optimizer_seed": self.config.crosslink_optimizer_seed,
                 })
 
                 LOG.info(f"Crosslink optimization complete:")
@@ -966,9 +1013,13 @@ class SequenceGenerator:
 
             return final_output_path
 
-        except SequenceGenerationError:
+        except SequenceGenerationError as e:
+            if "final_output_path" in locals():
+                mark_failed_output(final_output_path, FAILED_OUTPUT_PREFIX, _error_text(e))
             raise
         except Exception as e:
+            if "final_output_path" in locals():
+                mark_failed_output(final_output_path, FAILED_OUTPUT_PREFIX, f"SEQ_ERR_001: {e}")
             LOG.error(f"Error in finalize_output: {str(e)}", exc_info=True)
             raise SequenceGenerationError(
                 "Error finalizing output",
@@ -981,6 +1032,35 @@ class SequenceGenerator:
                     "working_dir": str(self.config.working_directory),
                 },
             )
+
+    def _stereo_qc(self, pdb_path: Path, crosslinks: List[CrosslinkPair],
+                   crosslink_copies: List[str], reference_pdb: Optional[Path] = None,
+                   allow_preexisting_tau: bool = False) -> Path:
+        """Fail-closed stereochemistry/geometry check of an optimized structure.
+
+        The JSON report is written to the working directory next to the final
+        PDB. A failure raises SEQ_ERR_005 (the caller renames the structure to
+        FAILED_<name>). With ``allow_stereo_qc_failure`` (diagnostics only) the
+        structure is kept but renamed STEREO_QC_FAILED_<name> and stamped with
+        REMARK 999 lines. Returns the path of the structure to use downstream.
+        """
+        LOG.info("  Checking stereochemistry and crosslink geometry")
+        report = run_stereo_qc(
+            pdb_path,
+            crosslinks=crosslinks,
+            copies=crosslink_copies,
+            allow_failure=self.config.allow_stereo_qc_failure,
+            report_path=Path(self.config.working_directory) / f"{pdb_path.stem}.stereo_qc.json",
+            reference_pdb=reference_pdb,
+            allow_preexisting_tau=allow_preexisting_tau,
+        )
+        self._state["stereo_qc_passed"] = report["passed"]
+        if report["passed"]:
+            return pdb_path
+        return mark_failed_output(
+            pdb_path, QC_FAILED_OUTPUT_PREFIX,
+            "SEQ_ERR_005 stereo/geometry QC failed; allow_stereo_qc_failure was set. "
+            + "; ".join(report["failures"])[:400])
 
     async def _finalize_output_mutated(self, input_pdb: Path, file_prefix: str) -> Path:
         """
@@ -1028,13 +1108,26 @@ class SequenceGenerator:
                 optimizer = CrosslinkOptimizer(
                     crosslink_pairs=self._additional_crosslinks,
                     chimera_scripts_dir=chimera_scripts_dir,
-                    crosslink_copies=crosslink_copies
+                    crosslink_copies=crosslink_copies,
+                    seed=self.config.crosslink_optimizer_seed,
                 )
                 
                 additional_distance, additional_output = await optimizer.optimize(
                     input_pdb=dis_output_path,
                     output_pdb=final_output_path
                 )
+                # Header first, as in the standard workflow: with
+                # allow_stereo_qc_failure the QC renames the structure to
+                # STEREO_QC_FAILED_<name> and stamps REMARK 999 lines, which a later
+                # header rewrite would remove.
+                update_pdb_header(final_output_path, str(self.config.pdb_first_line))
+                # Reference = the input template with the new patches, before the
+                # optimizer. A template is a previous ColBuilder output, so its own
+                # outliers of the bond angles at CA are failures here, not
+                # pre-existing exceptions.
+                final_output_path = self._stereo_qc(
+                    final_output_path, self._additional_crosslinks, crosslink_copies,
+                    reference_pdb=dis_output_path, allow_preexisting_tau=False)
                 
                 self._state["additional_optimization"] = {
                     "final_distance": additional_distance,
@@ -1048,8 +1141,7 @@ class SequenceGenerator:
             else:
                 LOG.info("No additional crosslinks to optimize, preparing final output...")
                 shutil.copy2(dis_output_path, final_output_path)
-            
-            update_pdb_header(final_output_path, str(self.config.pdb_first_line))
+                update_pdb_header(final_output_path, str(self.config.pdb_first_line))
             
             if not self.config.debug:
                 for temp_file in [dis_output_path]:
@@ -1062,9 +1154,13 @@ class SequenceGenerator:
             
             return final_output_path
             
-        except SequenceGenerationError:
+        except SequenceGenerationError as e:
+            if "final_output_path" in locals():
+                mark_failed_output(final_output_path, FAILED_OUTPUT_PREFIX, _error_text(e))
             raise
         except Exception as e:
+            if "final_output_path" in locals():
+                mark_failed_output(final_output_path, FAILED_OUTPUT_PREFIX, f"SEQ_ERR_001: {e}")
             raise SequenceGenerationError(
                 "Error finalizing mutated PDB output",
                 error_code="SEQ_ERR_001",

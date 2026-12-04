@@ -90,6 +90,8 @@ def update_pdb_header(pdb_file: Path, first_line: str = "") -> None:
     This function reads a PDB file, extracts CRYST1 and ATOM records,
     and writes them back with an optional custom first line. It helps
     standardize PDB files and ensure they have the correct header structure.
+    REMARK 999 lines (the stamp of a structure left by a failed or diagnostic
+    run, see sequence_generator.mark_failed_output) are kept at the top.
 
     Args:
         pdb_file: Path to PDB file
@@ -104,10 +106,13 @@ def update_pdb_header(pdb_file: Path, first_line: str = "") -> None:
 
         cryst_lines = []
         atom_lines = []
+        stamp_lines = []
         in_atom_section = False
 
         for line in lines:
-            if line.startswith("CRYST1"):
+            if line.startswith("REMARK 999") and not in_atom_section:
+                stamp_lines.append(line)
+            elif line.startswith("CRYST1"):
                 cryst_lines.append(line)
             elif line.startswith("ATOM"):
                 in_atom_section = True
@@ -115,7 +120,7 @@ def update_pdb_header(pdb_file: Path, first_line: str = "") -> None:
             elif in_atom_section:
                 atom_lines.append(line)
 
-        output_lines = []
+        output_lines = list(stamp_lines)
 
         if first_line and not first_line.isspace() and len(first_line) > 0:
             output_lines.append(first_line + "\n")

@@ -11,14 +11,24 @@ Key Features:
    - Support for both divalent (two residues) and trivalent (three residues) crosslinks.
 
 2. **Geometric Transformations**:
-   - Rotate residues around backbone torsion angles (phi and psi).
-   - Rotate side chains around chi1 and chi2 angles.
-   - Apply general rotation matrices to side chains.
-   - Rotate side chains relative to the backbone plane.
+   - Stereo-safe moves used by the optimizer (`StereoSafeCrosslinkModel`): side-chain
+     torsions about their own bonds, backrub moves and backbone pivots that rotate a
+     whole terminal tail. Each move rotates a covalently bonded fragment rigidly, so
+     bond lengths and every stereocentre are preserved by construction; the only
+     bond angles that change are those at the CA atoms flanking a backrub
+     (N-CA-C, N-CA-CB, CB-CA-C), bounded against the pre-optimizer structure.
+   - Legacy helpers (phi/psi, chi1/chi2, rotation matrices, rotation relative to the
+     backbone plane) are kept for API compatibility but are no longer used by the
+     optimizer: some of them can invert the CA centre (see `rotate_relative_to_backbone`).
 
 3. **Monte Carlo Optimization**:
-   - Use Monte Carlo methods to iteratively optimize crosslink distances.
+   - Use Monte Carlo methods to iteratively optimize crosslink geometry (forming
+     distances, junction angles, ring-substituent planarity and steric contacts).
    - Simulated annealing is employed to escape local minima and improve convergence.
+   - Runs are reproducible: every random draw comes from a seeded generator
+     (YAML key `crosslink_optimizer_seed`).
+   - Every accepted move is checked: signed volumes of all affected stereocentres
+     (CA and side-chain centres such as Hyl C5) must keep their sign.
 
 4. **Transformation Tracking**:
    - Track all transformations applied to residues for reproducibility.
@@ -82,10 +92,10 @@ print(f"Total crosslink distance after optimization: {total_distance:.2f}")
 import numpy as np
 from scipy.spatial.transform import Rotation
 from Bio import PDB
+import math
 import random
 import warnings
-import math
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Dict, Tuple, Any, Optional, Union, List
 import numpy.typing as npt
@@ -100,8 +110,17 @@ from colbuilder.core.sequence.steric_optimization import (
     StericOptimizationError,
     optimize_glucosepane,
 )
+from colbuilder.core.sequence.stereo_safe_closure import (
+    StereoSafeCrosslinkModel,
+    anneal_crosslink,
+)
+from colbuilder.core.sequence.stereo_qc import TOLERANCES as QC_TOLERANCES
 
 LOG = setup_logger(__name__)
+
+# Default seed of the crosslink Monte-Carlo optimizer (YAML key
+# ``crosslink_optimizer_seed``). A fixed default keeps builds reproducible.
+DEFAULT_OPTIMIZER_SEED = 8123
 
 warnings.filterwarnings("ignore", message="Ignoring unrecognized record.*")
 
@@ -240,9 +259,10 @@ def get_phi_psi_atoms(
                 "C": residue["C"].coord,
                 "next_N": chain[res_id + 1]["N"].coord,
             },
-            # Only the crosslink residue itself is rotated; downstream residues are
-            # intentionally left fixed, so the propagation range is a single residue.
-            "range": (res_id, min(len(chain) - 1, res_id)),
+            # A phi/psi rotation must carry the whole downstream segment rigidly,
+            # otherwise the C(i)-N(i+1) peptide bond is broken (observed 0.99-3.27 A
+            # when only residue i was rotated).
+            "range": (res_id, max(r.id[1] for r in chain)),
         }
         return atoms
     except Exception:
@@ -502,6 +522,12 @@ def rotate_backbone(
     """
     Rotate around phi or psi angle with optional transformation tracking.
 
+    The rotated fragment is the part of the chain on the C-terminal side of the
+    rotated bond (for phi: everything bonded beyond CA except N/H; for psi: O and
+    the downstream residues), moved rigidly to the end of the chain. This keeps
+    every bond length and the CA centre intact. Legacy helper: the optimizer uses
+    `StereoSafeCrosslinkModel` pivots, which rotate the shorter terminal tail.
+
     Args:
         structure: PDB structure to modify
         chain_id: Chain identifier
@@ -535,8 +561,9 @@ def rotate_backbone(
                 rotation_axis = rotation_axis / np.linalg.norm(rotation_axis)
                 center = atoms["phi"]["N"]
 
+                # N and its H stay on the N-terminal side of the N-CA bond.
                 for atom in residue:
-                    if atom.name != "N":
+                    if atom.name not in ("N", "H"):
                         atom.coord = rotate_around_axis(
                             atom.coord, rotation_axis, angle, center
                         )
@@ -554,8 +581,10 @@ def rotate_backbone(
                 rotation_axis = rotation_axis / np.linalg.norm(rotation_axis)
                 center = atoms["psi"]["CA"]
 
+                # Only the carbonyl O (and OXT) is beyond the CA-C bond. Rotating CB
+                # and the side chain about CA-C (as done previously) can invert CA.
                 for atom in residue:
-                    if atom.name not in ["N", "CA"]:
+                    if atom.name in ("O", "OXT"):
                         atom.coord = rotate_around_axis(
                             atom.coord, rotation_axis, angle, center
                         )
@@ -579,6 +608,10 @@ def rotate_relative_to_backbone(
 ) -> None:
     """
     Rotate side chain relative to backbone plane with optional transformation tracking.
+
+    NOT stereo-safe: CB is rotated about an axis through CA, so large angles move
+    CB across the N-CA-C plane and invert the CA centre (D amino acid). It is kept
+    only to replay legacy trackers; the optimizer no longer uses it.
 
     Args:
         structure: PDB structure to modify
@@ -987,199 +1020,151 @@ def select_best_matching_crosslinks(
     return selected_matches
 
 
+def backbone_tau_reference(structure: Union[Structure, str, Path]) -> Dict[Tuple[str, int], float]:
+    """N-CA-C angle (deg) of every residue, keyed (chain, residue number).
+
+    Measure it ONCE on the structure before the crosslink optimizer and pass it to
+    every stage and attempt: backrub moves are bounded against it (see
+    ``stereo_safe_closure.MAX_TAU_CHANGE_DEG``). A PDB path or a Bio.PDB structure.
+    """
+    if not isinstance(structure, Structure):
+        from colbuilder.core.sequence.stereo_qc import backbone_taus, read_residues
+        return backbone_taus(read_residues(structure))
+    taus = {}
+    for chain in structure[0]:
+        for residue in chain:
+            if all(name in residue for name in ("N", "CA", "C")):
+                n, ca, c = (residue[name].coord.astype(float) for name in ("N", "CA", "C"))
+                u, v = n - ca, c - ca
+                cosine = float(np.dot(u, v) / (np.linalg.norm(u) * np.linalg.norm(v)))
+                taus[(chain.id, residue.id[1])] = math.degrees(math.acos(max(-1.0, min(1.0, cosine))))
+    return taus
+
+
+def backbone_angle_reference(
+    structure: Union[Structure, str, Path],
+) -> Dict[Tuple[str, int], Dict[str, float]]:
+    """Bond angles at CA (deg) of every residue: {(chain, number): {"N-CA-C": ..,
+    "N-CA-CB": .., "CB-CA-C": ..}} (stereo_qc.CA_ANGLES; GLY: N-CA-C only).
+
+    Measure it ONCE on the structure before the crosslink optimizer and pass it to
+    every stage and attempt: a backrub changes all three angles at its flanking
+    CA atoms, and each is bounded against this reference (see
+    ``stereo_safe_closure.MAX_TAU_CHANGE_DEG`` / ``MAX_CA_ANGLE_CHANGE_DEG``).
+    A PDB path or a Bio.PDB structure.
+    """
+    from colbuilder.core.sequence.stereo_qc import backbone_angles, ca_angles_of, read_residues
+    if not isinstance(structure, Structure):
+        return backbone_angles(read_residues(structure))
+    angles = {}
+    for chain in structure[0]:
+        for residue in chain:
+            atoms = {name: residue[name].coord.astype(float)
+                     for name in ("N", "CA", "C", "CB") if name in residue}
+            values = ca_angles_of(atoms)
+            if values:
+                angles[(chain.id, residue.id[1])] = values
+    return angles
+
+
 def optimize_crosslink(
     structures: Dict[str, Structure],
     crosslink: Dict[str, Dict[str, Any]],
     tracker: TransformationTracker,
     max_steps: int = 20000,
     previous_best_distance: float = float("inf"),
+    rng: Optional[random.Random] = None,
+    frozen_residues=(),
+    tau_reference: Optional[Dict[Tuple[str, int], Any]] = None,
+    angle_reference: Optional[Dict[Tuple[str, int], Dict[str, float]]] = None,
 ) -> Tuple[Dict[str, Structure], TransformationTracker]:
     """
-    Optimize crosslink geometry using Monte Carlo optimization.
+    Close one crosslink with stereo-safe Monte Carlo moves.
+
+    Stage 1 uses side-chain torsions, backrubs and flexible neighbouring side
+    chains only. If the junction is still open (see `StereoSafeCrosslinkModel.
+    junction_closed`), stage 2 also allows pivots of the terminal tails that
+    carry the crosslinked residues (telopeptides). Helix residues never pivot.
 
     Args:
-        structures: Dictionary of PDB structures
+        structures: Dictionary of PDB structures ("initial", "copy1", "copy2")
         crosslink: Crosslink specification dictionary
-        tracker: Transformation tracker for recording moves
-        max_steps: Maximum optimization steps
+        tracker: Transformation tracker; receives a summary of the accepted moves
+        max_steps: Maximum Monte Carlo steps per stage (Phase 2)
+        previous_best_distance: Unused; kept for API compatibility. Phase 1 now
+            starts from the score of the current structure.
+        rng: Seeded random generator (a fixed default seed is used if omitted)
+        frozen_residues: (chain, number) residues of other crosslinks that no
+            backbone move may displace
+        angle_reference: bond angles at CA (deg) of the structure before the
+            optimizer (``backbone_angle_reference``). Every stage bounds its
+            backrub moves (N-CA-C, N-CA-CB and CB-CA-C at the flanking CA atoms)
+            against these same angles; if omitted (and no ``tau_reference``) they
+            are measured here, once, before stage 1 (never re-measured between
+            stages).
+        tau_reference: older form ({(chain, number): N-CA-C}) or the nested form;
+            used when ``angle_reference`` is omitted.
 
     Returns:
-        Tuple of optimized structures and transformation tracker
+        Tuple of the optimised structures (copies and seed updated in place) and
+        the tracker.
+
+    Raises:
+        StericOptimizationError: if a stereocentre changed handedness, or if the
+            final junction is outside the post-build QC tolerances
+            (``StereoSafeCrosslinkModel.qc_junction_problems``); CrosslinkOptimizer
+            then retries with the next seed.
     """
-    best_distance = previous_best_distance
-    best_structures = {k: v.copy() for k, v in structures.items()}
-    best_tracker = TransformationTracker()
-    current_tracker = TransformationTracker()
-
-    is_divalent = crosslink["R3"]["type"] == "NONE"
-    residue_types = ["R1", "R2"] if is_divalent else ["R1", "R2", "R3"]
-    target_distance = 1.5 if is_divalent else 0.1
-
-    # Phase 1: Backbone exploration
-    LOG.debug("\nPhase 1: Backbone exploration")
-    angle_steps = np.linspace(-np.pi / 2, np.pi / 2, 8)
-    for residue_type in residue_types:
-        for angle in angle_steps:
-            structures_copy = {k: v.copy() for k, v in best_structures.items()}
-            temp_tracker = TransformationTracker()
-            residue = crosslink[residue_type]
-
-            rotate_relative_to_backbone(
-                structures_copy[residue["structure_id"]],
-                residue["chain"],
-                residue["position"],
-                angle,
-                tracker=temp_tracker,
-                structure_id=residue["structure_id"],
-            )
-
-            dist1, dist2 = get_distances(structures_copy, crosslink)
-            current_distance = dist1 if is_divalent else (dist1 + dist2)
-
-            if current_distance < best_distance:
-                best_distance = current_distance
-                best_structures = {k: v.copy() for k, v in structures_copy.items()}
-                current_tracker.update_from(temp_tracker)
-                if is_divalent:
-                    LOG.debug(f"Improved distance: {dist1:.2f}")
-                else:
-                    LOG.debug(f"Improved: {dist1:.2f}, {dist2:.2f}")
-            best_tracker = current_tracker.copy()
-
-    # Phase 2: Main optimization
-    LOG.debug("\nPhase 2: Main optimization")
-    structures = {k: v.copy() for k, v in best_structures.items()}
-    temperature = 1.0
-    cooling_rate = 0.999
-    min_temp = 0.2
-    no_improvement_count = 0
-    best_max_distance = float("inf")
-
-    for step in range(max_steps):
-        dist1, dist2 = get_distances(structures, crosslink)
-        current_max_distance = dist1 if is_divalent else max(dist1, dist2)
-
-        if is_divalent and dist1 <= target_distance + 1.0:
-            LOG.debug(f"Target reached at step {step}")
-            return best_structures, best_tracker
-
-        # NOTE: no trivalent early-termination. Its target (dist1,dist2 <= 1.1 for
-        # target_distance=0.1) is unreachable given the >=1.5 A acceptance floor
-        # below, so it was dead code; trivalent optimisation runs the full budget.
-
-        if no_improvement_count > 500:
-            LOG.debug(f"Resetting at step {step}")
-            temperature = 1.0
-            if random.random() < 0.5:
-                structures = {k: v.copy() for k, v in best_structures.items()}
-                current_tracker = best_tracker.copy()
-            no_improvement_count = 0
-
-        residue_type = (
-            random.choice(["R1", "R2"])
-            if is_divalent
-            else (
-                random.choice(["R1", "R3", "R3"])
-                if dist1 > dist2
-                else random.choice(["R2", "R3", "R3"])
-            )
+    rng = rng if rng is not None else random.Random(DEFAULT_OPTIMIZER_SEED)
+    if angle_reference is None and tau_reference is None:
+        angle_reference = backbone_angle_reference(structures["copy1"])
+    counts = Counter()
+    for stage, allow_pivots in enumerate((False, True), start=1):
+        candidate = StereoSafeCrosslinkModel(
+            structures, crosslink, frozen_residues, allow_pivots=allow_pivots,
+            tau_reference=tau_reference, angle_reference=angle_reference,
         )
-
-        residue = crosslink[residue_type]
-        structure = structures[residue["structure_id"]]
-
-        old_coords = store_residue_coords(
-            structure, residue["chain"], residue["position"]
+        if stage == 2 and not any(m.kind == "pivot" for m in candidate.moves):
+            break  # no terminal tail within reach: keep the stage-1 result
+        if stage == 2:
+            LOG.info("  Crosslink junction still open after torsion/backrub moves "
+                     f"(forming {[round(d, 2) for d in metrics['forming_A']]} A); "
+                     "allowing pivots of the terminal tails")
+        model = candidate
+        start, best = anneal_crosslink(model, rng, max_steps, counts)
+        # Final guard: no stereocentre touched by any move may have changed handedness,
+        # and no bond angle at a backrub flank CA may leave its bound.
+        for move in model.moves:
+            if not model.stereo_ok(move):
+                problems = [p for key in move.tau for p in model.flank_angle_problems(key)]
+                raise StericOptimizationError(
+                    f"Stereocentre or flank CA angle out of bounds near {move.label}"
+                    + (f": {problems}" if problems else ""))
+        model.write_back()
+        metrics = model.metrics()
+        closed = model.junction_closed()
+        LOG.debug("Crosslink closure stage %d (pivots %s): score %.2f -> %.2f, forming %s, "
+                  "closed %s", stage, allow_pivots, start, best,
+                  [round(d, 2) for d in metrics["forming_A"]], closed)
+        LOG.debug("Backrub flank CA angles (reference, stage start, final): %s",
+                  model.tau_report())
+        if closed:
+            break
+    # The result must pass the post-build QC junction tolerances; otherwise raise,
+    # so that CrosslinkOptimizer retries with the next seed instead of writing a
+    # structure the QC would reject (round 1: N1C2 seed 5, 35.3 deg out of plane).
+    problems = model.qc_junction_problems()
+    if problems:
+        raise StericOptimizationError(
+            f"Crosslink junction outside the QC tolerances after stage {stage}: {problems}")
+    for role in model.role_names:
+        tracker.add_transformation(
+            crosslink[role]["structure_id"], crosslink[role]["chain"],
+            crosslink[role]["position"], "stereo_safe_summary",
+            {"stage": stage, "start_score": start, "final_score": best,
+             "accepted": dict(counts), "forming_A": metrics["forming_A"]},
         )
-        temp_tracker = TransformationTracker()
-
-        # Apply transformations
-        if random.random() < 0.3 and temperature > 0.3:
-            angle_type = random.choice(["phi", "psi"])
-            angle = np.random.normal(0, 0.15 * temperature)
-            rotate_backbone(
-                structure,
-                residue["chain"],
-                residue["position"],
-                angle,
-                angle_type,
-                tracker=temp_tracker,
-                structure_id=residue["structure_id"],
-            )
-        else:
-            if random.random() < 0.7:
-                angle = np.random.normal(0, 0.3 * temperature)
-                rotate_relative_to_backbone(
-                    structure,
-                    residue["chain"],
-                    residue["position"],
-                    angle,
-                    tracker=temp_tracker,
-                    structure_id=residue["structure_id"],
-                )
-            else:
-                rotation = Rotation.random()
-                rotate_side_chain(
-                    structure,
-                    residue["chain"],
-                    residue["position"],
-                    rotation.as_matrix(),
-                    tracker=temp_tracker,
-                    structure_id=residue["structure_id"],
-                )
-
-        new_dist1, new_dist2 = get_distances(structures, crosslink)
-        new_max_distance = new_dist1 if is_divalent else max(new_dist1, new_dist2)
-
-        # Acceptance criteria
-        accept = False
-        if is_divalent:
-            if new_dist1 <= max(target_distance + 1.0, dist1):
-                accept = True
-            elif random.random() < math.exp(-(new_dist1 - dist1) / temperature):
-                accept = True
-        else:
-            if min(new_dist1, new_dist2) < 1.5:
-                accept = False
-            elif new_dist1 <= max(target_distance + 1.0, dist1) and new_dist2 <= max(
-                target_distance + 1.0, dist2
-            ):
-                accept = True
-            elif new_max_distance < current_max_distance - 0.2:
-                accept = True
-            elif random.random() < math.exp(
-                -(new_max_distance - current_max_distance) / temperature
-            ):
-                accept = True
-
-        if accept:
-            current_tracker.update_from(temp_tracker)
-            if new_max_distance < best_max_distance:
-                best_max_distance = new_max_distance
-                best_structures = {k: v.copy() for k, v in structures.items()}
-                best_tracker = current_tracker.copy()
-                no_improvement_count = 0
-            else:
-                no_improvement_count += 1
-        else:
-            restore_residue_coords(
-                structure, residue["chain"], residue["position"], old_coords
-            )
-            no_improvement_count += 1
-
-        temperature = max(temperature * cooling_rate, min_temp)
-
-        if step % 100 == 0:
-            if is_divalent:
-                LOG.debug(
-                    f"Step {step}: Distance = {new_dist1:.2f}, T = {temperature:.4f}"
-                )
-            else:
-                LOG.debug(
-                    f"Step {step}: {new_dist1:.2f}, {new_dist2:.2f}, T = {temperature:.4f}"
-                )
-
-    return best_structures, best_tracker
+    return structures, tracker
 
 
 def optimize_structure(
@@ -1189,6 +1174,9 @@ def optimize_structure(
     crosslink_info: List[Dict[str, Any]],
     optimized_pdb: str,
     previous_best_distance: float = float("inf"),
+    seed: Optional[int] = None,
+    tau_reference: Optional[Dict[Tuple[str, int], Any]] = None,
+    angle_reference: Optional[Dict[Tuple[str, int], Dict[str, float]]] = None,
 ) -> Tuple[float, TransformationTracker, Path]:
     """
     Optimize protein structure to satisfy crosslinking constraints.
@@ -1199,10 +1187,24 @@ def optimize_structure(
         copy2_pdb: Path to second copy PDB - original copy
         crosslink_info: List of crosslink specifications
         optimized_pdb: Path to save optimized structure
+        previous_best_distance: Unused by the stereo-safe optimizer; kept for
+            API compatibility
+        seed: Seed of the optimizer's random generator; DEFAULT_OPTIMIZER_SEED
+            if omitted, so repeated runs give identical structures
+        angle_reference: bond angles at CA of the structure before the optimizer
+            (``backbone_angle_reference``). CrosslinkOptimizer measures them once on
+            its input and passes them to every attempt; if omitted (and no
+            ``tau_reference``) they are measured on ``initial_pdb`` before the
+            first crosslink is optimized.
+        tau_reference: older form ({(chain, number): N-CA-C}); used when
+            ``angle_reference`` is omitted.
 
     Returns:
         Tuple of total crosslink distance and transformation tracker
     """
+    seed = DEFAULT_OPTIMIZER_SEED if seed is None else int(seed)
+    rng = random.Random(seed)
+    LOG.debug(f"Crosslink optimizer seed: {seed}")
     structures = {
         "initial": load_pdb(initial_pdb),
         "copy1": load_pdb(copy1_pdb),
@@ -1210,6 +1212,8 @@ def optimize_structure(
     }
     save_pdb(structures["copy1"], "initial_copy1.pdb")
     save_pdb(structures["copy2"], "initial_copy2.pdb")
+    if angle_reference is None and tau_reference is None:
+        angle_reference = backbone_angle_reference(structures["initial"])
     crosslinks = select_best_matching_crosslinks(structures, crosslink_info)
     if len(crosslinks) != len(crosslink_info):
         raise StericOptimizationError("Not all requested crosslinks could be matched")
@@ -1226,6 +1230,11 @@ def optimize_structure(
         f"Initial total distance before optimization: {initial_total_distance:.2f}"
     )
 
+    def crosslink_residues(crosslink):
+        roles = ("R1", "R2") if crosslink["R3"]["type"] == "NONE" else ("R1", "R2", "R3")
+        return {(crosslink[r]["chain"], int(crosslink[r]["position"]) + offset)
+                for r in roles for offset in (-1, 0, 1)}
+
     for i, crosslink in enumerate(crosslinks):
         LOG.debug(f"\nOptimizing crosslink {i+1}")
         log_crosslink_info(crosslink, i)
@@ -1234,47 +1243,47 @@ def optimize_structure(
         if crosslink["R3"]["type"] == "NONE" and {
             crosslink["R1"]["type"], crosslink["R2"]["type"]
         } == {"AGS", "LGX"}:
-            result = optimize_glucosepane(structures, crosslink)
+            result = optimize_glucosepane(
+                structures, crosslink, seed=rng.randrange(2**31 - 1)
+            )
             steric_jobs.append((crosslink, result["flexible_neighbors"]))
             continue
 
-        # If this is the first crosslink and we have a previous best, pass it
-        crosslink_previous_best = previous_best_distance if i == 0 else float("inf")
-
+        # Backbone moves of this crosslink must not displace other crosslinks.
+        frozen = set().union(
+            *(crosslink_residues(c) for j, c in enumerate(crosslinks) if j != i)
+        )
         structures, crosslink_tracker = optimize_crosslink(
             structures,
             crosslink,
             tracker,
-            previous_best_distance=crosslink_previous_best,  # Pass the parameter
+            rng=random.Random(rng.randrange(2**63)),
+            frozen_residues=frozen,
+            tau_reference=tau_reference,
+            angle_reference=angle_reference,
         )
         master_tracker.update_from(crosslink_tracker)
 
+    # The stereo-safe optimizer writes its result into the seed structure itself
+    # (by lattice translation from the copies), so no transformation replay is
+    # needed: replaying per-residue moves cannot reproduce backrub/pivot moves.
     optimized_initial = structures["initial"].copy()
-
-    # Apply transformations to initial structure
-    for crosslink in crosslinks:
-        for res_type, structure_id in [
-            ("R1", crosslink["R1"]["structure_id"]),
-            ("R2", crosslink["R2"]["structure_id"]),
-            ("R3", crosslink["R3"]["structure_id"]),
-        ]:
-            residue = crosslink[res_type]
-            chain_id = residue["chain"]
-            res_id = residue["position"]
-
-            # Only apply transformations that came from the correct source structure
-            master_tracker.apply_transformations_to_residue(
-                optimized_initial,
-                chain_id,
-                res_id,
-                source_structure_id=structure_id,  # Filter by source
-            )
 
     for crosslink, neighbors in steric_jobs:
         geometry = GlucosepaneGeometry(structures, crosslink, flexible_neighbors=neighbors)
         result = geometry.evaluate(np.zeros(geometry.dimension))
         if not geometry.acceptable(result):
             raise StericOptimizationError(f"Final glucosepane geometry rejected: {result}")
+        # GlucosepaneGeometry.acceptable keeps its wide forming-distance acceptance
+        # (up to MAX_FORMING_A = 5 A, with quality warnings); the post-build QC
+        # requires stereo_qc.TOLERANCES["forming_A"]. Refuse here so that
+        # CrosslinkOptimizer retries with the next seed instead of returning a
+        # junction the QC would reject.
+        low, high = QC_TOLERANCES["forming_A"]
+        if not low + 0.01 <= result["forming_A"] <= high - 0.01:
+            raise StericOptimizationError(
+                f"Glucosepane forming distance {result['forming_A']:.2f} A outside the "
+                f"post-build QC window [{low}, {high}] A")
     if steric_jobs:
         from colbuilder.core.utils.ring_geometry import RingScreen
         screen = RingScreen(geometry.original, geometry.ring_screen.bonds,

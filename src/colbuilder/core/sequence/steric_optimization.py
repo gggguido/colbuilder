@@ -20,12 +20,18 @@ from colbuilder.core.utils.steric_policy import (
     WARN_14_A,
     WARN_HEAVY_A,
 )
+from colbuilder.core.sequence.stereo_qc import TOLERANCES as QC_TOLERANCES
 
 LOG = setup_logger(__name__)
 BACKBONE = {"N", "CA", "C", "O", "OXT", "H", "H1", "H2", "H3", "HA"}
 RADII = {"C": 1.70, "N": 1.55, "O": 1.52, "S": 1.80, "H": 1.20}
 TARGET_MAX_FORMING_A = 2.5
 MAX_FORMING_A = MAX_DIVALENT_DISTANCE  # Existing divalent connectivity limit: 5 A.
+#: A candidate's angles at the forming atoms must lie this far (deg) inside the
+#: post-build QC window (stereo_qc.TOLERANCES["junction_angle_deg"]); otherwise the
+#: optimizer could return a geometry that the QC then rejects (GCP overlap seed 3:
+#: C17-NZ-CE 79.9 deg) instead of searching on or retrying with the next seed.
+JUNCTION_ANGLE_MARGIN_DEG = 0.5
 
 
 class StericOptimizationError(ValueError):
@@ -298,10 +304,12 @@ class GlucosepaneGeometry:
         steric = float(np.sum(overlap**2 * np.where(is14, 0.25, 1.0)))
         forming = float(np.linalg.norm(coords[self.ports[0]] - coords[self.ports[1]]))
         angle_penalty = 0.0
+        joining_deg = []
         for a, b, c in self.joining_angles:
             v, w = coords[a] - coords[b], coords[c] - coords[b]
             cosine = np.dot(v, w) / max(np.linalg.norm(v) * np.linalg.norm(w), 1e-10)
             angle_penalty += (cosine + 1 / 3) ** 2
+            joining_deg.append(float(np.degrees(np.arccos(np.clip(cosine, -1.0, 1.0)))))
         ordinary = np.flatnonzero(~is14)
         worst = ordinary[np.argmin(distances[ordinary])] if len(ordinary) else None
         minimum = float(distances[worst]) if worst is not None else float("inf")
@@ -326,6 +334,7 @@ class GlucosepaneGeometry:
                 + 1e3 * (len(ring_hits) - len(penetrations))
             ),
             "forming_A": forming,
+            "joining_angles_deg": joining_deg,
             "minimum_nonbonded_A": minimum,
             "minimum_14_A": (
                 float(distances[is14].min()) if np.any(is14) else float("inf")
@@ -340,13 +349,23 @@ class GlucosepaneGeometry:
 
     @staticmethod
     def acceptable(result):
-        """Permit strained pre-minimization candidates, not catastrophic overlaps."""
+        """Permit strained pre-minimization candidates, not catastrophic overlaps.
+
+        The angles at the forming atoms must also pass the post-build QC window
+        (with JUNCTION_ANGLE_MARGIN_DEG), so an accepted candidate is never
+        rejected by the QC for a junction angle. The forming distance keeps its
+        wider acceptance (up to MAX_FORMING_A, with quality warnings); the
+        post-build QC still requires 1.2-2.6 A.
+        """
+        low, high = QC_TOLERANCES["junction_angle_deg"]
+        low, high = low + JUNCTION_ANGLE_MARGIN_DEG, high - JUNCTION_ANGLE_MARGIN_DEG
         return bool(
             1.2 <= result["forming_A"] <= MAX_FORMING_A
             and result["minimum_nonbonded_A"] >= CATASTROPHIC_HEAVY_A
             and result["minimum_14_A"] >= CATASTROPHIC_HEAVY_A
             and np.isfinite(result["score"])
             and result.get("ring_penetrations", 0) == 0
+            and all(low <= a <= high for a in result.get("joining_angles_deg", ()))
         )
 
     @staticmethod
@@ -382,7 +401,12 @@ class GlucosepaneGeometry:
                         residue[name].coord = coordinate + shift
 
 
-def optimize_glucosepane(structures, crosslink, maxiter=500):
+def optimize_glucosepane(structures, crosslink, maxiter=500, seed=None):
+    """Torsion-only (stereo-safe) glucosepane closure.
+
+    ``seed`` makes differential evolution reproducible; ``None`` keeps the old
+    behaviour of drawing it from the global NumPy generator.
+    """
     neighbors, previous_angles = [], np.array([])
     for expansion in range(3):
         geometry = GlucosepaneGeometry(
@@ -413,7 +437,8 @@ def optimize_glucosepane(structures, crosslink, maxiter=500):
             tol=0.002,
             polish=True,
             x0=start,
-            seed=int(np.random.randint(0, 2**31 - 1)),
+            seed=(int(np.random.randint(0, 2**31 - 1)) if seed is None
+                  else int(seed) + expansion),
         )
         final = geometry.evaluate(result.x)
         if feasible and (

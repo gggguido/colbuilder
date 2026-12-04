@@ -147,7 +147,7 @@ LY4	7
 1	5	HA	CA	N	CB	C	
 2	6	HB	CB	CA	CG	
 2	6	HG	CG	CB	CD	
-1	6	HD1	CD	CG	CE
+1	5	HD1	CD	CG	CE	OD
 1       2       HOD     OD      CD      CE
 2	6	HE	CE	CD	CB	
 LY5	6
@@ -205,11 +205,11 @@ LYX    10
 1	5	HA	CA	N	CB	C	
 2	6	HB	CB	CA	CG	
 2	6	HG	CG	CB	CD	
-1	6	HD1	CD	CG	CE	
+1	5	HD1	CD	CG	CE	OD
 1       2       HOD     OD      CD      CG
 2	6	HE	CE	CD	NZ	
 1	2	H11	O11	C11     C12		
-1	1	H10	C10	C11	C12             
+1	1	H10	C10	NZ	C11
 1	1	H14	C14	C13	NZ
 LY3	4
 1	1	H	N	-C	CA	
@@ -228,7 +228,7 @@ LXX     9
 2       6       HD      CD      CG      CE
 2       6       HE      CE      CD      NZ
 1       2       H11     O11     C11     C12
-1       1       H10     C10     C11     C12
+1       1       H10     C10     NZ      C11
 1       1       H14     C14     C13     NZ
 LX3     4
 1       1       H       N       -C      CA
@@ -244,10 +244,10 @@ LXY     9
 1       5       HA      CA      N       CB      C
 2       6       HB      CB      CA      CG
 2       6       HG      CG      CB      CD
-1       6       HD1     CD      CG      CE
+1       5       HD1     CD      CG      CE      OD
 1       2       HOD     OD      CD      CG
 2       6       HE      CE      CD      NZ
-1       1       H10     C10     C12    C13
+1       1       H10     C10     NZ      C12
 1       1       H14     C14     C13     NZ
 L3Y     4
 1       1       H       N       -C      CA
@@ -266,7 +266,7 @@ LYY	8
 2       6       HG      CG      CB      CD
 2       6       HD      CD      CG      CE
 2       6       HE      CE      CD      NZ
-1       1       H10     C10     C12    C13
+1       1       H10     C10     NZ      C12
 1       1       H14     C14     C13     NZ
 AGS     13
 1       1       H       N       -C      CA
@@ -275,10 +275,10 @@ AGS     13
 2       6       HG      CG      CB      CD          
 2       6       HD      CD      CG      NE          
 1       1       HE      NE      CD      CZ          
-1       1       H15     C15     C16     NZ          
-2       6       H17     C17     C15     NZ          
-1       1       H18     C18     C17    O18                                                                             
-1       1       H19     C19     C18    C20          
+1       5       H15     C15     C16     NZ      NH2
+2       6       H17     C17     NZ      C18
+1       5       H18     C18     C17     C19     O18
+1       5       H19     C19     C18     C20     O19
 2       6       H20     C20     C19    C16           
 1       2       HO18    O18     C18    C17          
 1       2       HO19    O19     C19    C18          
@@ -295,9 +295,9 @@ LZS 9
 2       6       HB      CB      CA      CG
 2       6       HG      CG      CB      CD
 2       6       HD      CD      CG      CE
-2       6       HE      CE      CD      CB
-1       1       H30     C30     NZ1     C28
-1       4       H31     C31     NZ1     NZ2
+2       6       HE      CE      CD      NZ2
+1       1       H30     C30     NZ2     C28
+1       1       H31     C31     NZ1     NZ2
 3       4       HH3     CH3     C28     NZ1
 LZD 6
 1       1       H       N       -C      CA
@@ -315,8 +315,8 @@ APD 10
 1       1       HE      NE      CD      CZ
 1       1       HH1     NH1     C24     CZ
 1       1       H25     C25     C26     NZ
-1       1       H26     C26     C27     C24
-1       1       H27     C27     C24     C23
+1       1       H26     C26     C25     C27
+1       1       H27     C27     C24     C26
 LPS 6 
 1       1       H       N       -C      CA
 1       5       HA      CA      N       CB      C
@@ -339,7 +339,7 @@ L44	7
 1	5	HA	CA	N	CB	C	
 2	6	HB	CB	CA	CG	
 2	6	HG	CG	CB	CD	
-1	6	HD1	CD	CG	CE
+1	5	HD1	CD	CG	CE	OD
 1       2       HOD     OD      CD      CE
 2	6	HE	CE	CD	CB
 L5S	7

@@ -80,7 +80,11 @@ from .constants import (
     CRITICAL_DISTANCE_THRESHOLD,
 )
 from colbuilder.core.utils.exceptions import SequenceGenerationError, SystemError
-from colbuilder.core.sequence.optimize_crosslinks import optimize_structure
+from colbuilder.core.sequence.optimize_crosslinks import (
+    DEFAULT_OPTIMIZER_SEED,
+    backbone_angle_reference,
+    optimize_structure,
+)
 from colbuilder.core.sequence.steric_optimization import StericOptimizationError
 from colbuilder.core.utils.logger import setup_logger
 
@@ -208,11 +212,13 @@ class CrosslinkOptimizer:
     """Handles the optimization of crosslink positions."""
 
     def __init__(self, crosslink_pairs: List[CrosslinkPair], chimera_scripts_dir: Path, 
-                 crosslink_copies: List[str] = None):
+                 crosslink_copies: List[str] = None, seed: Optional[int] = None):
         self.crosslink_pairs = crosslink_pairs
         self.chimera_scripts_dir = chimera_scripts_dir
         self.state = OptimizationState()
         self.crosslink_copies = crosslink_copies or ["D0", "D5"]  # Default pair
+        # Reproducibility: attempt k of the optimizer uses seed + k.
+        self.seed = DEFAULT_OPTIMIZER_SEED if seed is None else int(seed)
         
         # Validate we have exactly 2 copies
         if len(self.crosslink_copies) != 2:
@@ -245,6 +251,11 @@ class CrosslinkOptimizer:
 
             best_input = input_pdb
             best_distance = float("inf")
+            # Bond angles at CA (N-CA-C, N-CA-CB, CB-CA-C) of the structure before
+            # the optimizer, measured once: attempt k > 0 starts from the best
+            # earlier result, so re-measuring them there would let the backrub
+            # bounds add up over attempts.
+            angle_reference = backbone_angle_reference(input_pdb)
             iteration_pdbs = []  # Keep track of intermediate PDB files
             all_generated_pdbs = []  # Track all copies generated throughout the process
 
@@ -274,7 +285,9 @@ class CrosslinkOptimizer:
                 )
                 iteration_pdbs.append(iteration_pdb)
 
-                # Pass the current best distance to optimize_structure
+                attempt_seed = self.seed + self.state.attempt_number
+                LOG.info(f"  Crosslink optimizer seed: {attempt_seed} "
+                         f"(crosslink_optimizer_seed {self.seed}, attempt {self.state.attempt_number})")
                 try:
                     total_distance, tracker, _ = optimize_structure(
                         initial_pdb=str(best_input),
@@ -283,6 +296,8 @@ class CrosslinkOptimizer:
                         crosslink_info=crosslink_info,
                         optimized_pdb=str(iteration_pdb),
                         previous_best_distance=best_distance,
+                        seed=attempt_seed,
+                        angle_reference=angle_reference,
                     )
                 except StericOptimizationError as exc:
                     self.state.increment_attempt()

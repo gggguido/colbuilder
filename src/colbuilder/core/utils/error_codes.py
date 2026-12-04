@@ -201,6 +201,16 @@ SEQUENCE_ERRORS: Dict[str, ErrorInfo] = {
             "Check file permissions",
         ],
     ),
+    "SEQ_ERR_005": ErrorInfo(
+        code="SEQ_ERR_005",
+        message="Stereochemistry/geometry QC failed for the built structure",
+        suggestions=[
+            "Read the *.stereo_qc.json report next to the output PDB",
+            "Rerun with a different crosslink_optimizer_seed",
+            "Check that the crosslink positions can close (try another catalog combination)",
+            "Use allow_stereo_qc_failure: true only to inspect the failed structure",
+        ],
+    ),
 }
 
 # Geometry-related errors

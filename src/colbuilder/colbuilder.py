@@ -949,11 +949,24 @@ def initialize_logging(debug=False, working_dir=None, config_file=None):
     is_eager=True,
     help="Show the version and exit.",
 )
-
-@timeit
-def main(**kwargs: Any) -> int:
+def main(**kwargs: Any) -> None:
     """
     Main entry point for Colbuilder.
+
+    Runs the pipeline and exits with status 0 on success and 1 on any failure
+    (configuration error, SEQ_ERR_005 stereo/geometry QC stop, any ColBuilder
+    error or unhandled exception). click ignores a command's return value, so
+    the status is passed to sys.exit explicitly.
+    """
+    exit_code = run_colbuilder(**kwargs)
+    if exit_code:
+        sys.exit(exit_code)
+
+
+@timeit
+def run_colbuilder(**kwargs: Any) -> int:
+    """
+    Run ColBuilder and return the exit status (0 success, 1 failure).
 
     This function initializes the system, sets up configuration,
     and coordinates the execution of all requested operations.
@@ -1133,8 +1146,9 @@ def main(**kwargs: Any) -> int:
             log_exception(LOG, e)
         else:
             print(f"CRITICAL ERROR: {str(e)}")
-            import traceback
-
+            # (no local "import traceback" here: it made "traceback" local to the
+            # whole function, so the configuration-error handler above raised
+            # UnboundLocalError instead of logging the traceback)
             traceback.print_exc()
         return 1
 

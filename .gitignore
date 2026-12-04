@@ -100,6 +100,8 @@ ENV/
 # outputs
 *.fasta
 *.pdb
+# Test fixtures are small, versioned structures (keep them in the repository).
+!tests/data/*.pdb
 *.txt
 D/
 colbuilder_paper_output/

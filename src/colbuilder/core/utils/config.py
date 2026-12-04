@@ -172,6 +172,16 @@ class ColbuilderConfig(BaseModel):
         description="Pair of unit cell translations for crosslink optimization. "
                     "Must be exactly 2 elements from: D0, D1, D2, D3, D4, D5"
     )
+    crosslink_optimizer_seed: int = Field(
+        default=8123, ge=0,
+        description="Seed of the crosslink geometry optimizer; the same seed and inputs "
+                    "give the same structure (attempt k uses seed + k)",
+    )
+    allow_stereo_qc_failure: bool = Field(
+        default=False,
+        description="Diagnostics only: write the crosslinked structure even if the "
+                    "post-build stereochemistry/geometry QC fails",
+    )
     # Pre-mutated PDB input (skips homology modeling)
     mutated_pdb: Optional[Path] = Field(
         None, 

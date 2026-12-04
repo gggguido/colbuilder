@@ -243,7 +243,11 @@ n_term_type: "HLKNL"        # N-terminal crosslink type
 c_term_type: "HLKNL"        # C-terminal crosslink type
 n_term_combination: "9.C - 947.A"  # N-terminal residue combination
 c_term_combination: "1047.C - 104.C" # C-terminal residue combination
+crosslink_optimizer_seed: 8123     # Seed of the crosslink optimizer (reproducible builds)
+allow_stereo_qc_failure: false     # Diagnostics only: keep a structure that fails the QC
 ```
+
+See [Stereochemistry and Reproducibility of Crosslink Builds](#stereochemistry-and-reproducibility-of-crosslink-builds).
 
 ### Geometry Generation Options
 
@@ -482,6 +486,128 @@ describe the whole structure. See [`docs/examples/example5`](examples/example5/)
 for several complete, runnable variants of this workflow (including combining
 it with mixing and with ratio-based replacement).
 
+### Stereochemistry and Reproducibility of Crosslink Builds
+
+The crosslink optimizer of the sequence step closes each crosslink between two
+translated copies of the triple helix (`crosslink_copies`). It only uses moves
+that cannot invert a stereocentre or break a peptide bond:
+
+- **Side-chain torsions** about the side-chain bonds of the crosslinked residues
+  and of neighbouring side chains (within 5 Å);
+- **Backrub** moves of each crosslinked residue: residue *i*, the C/O of *i-1*
+  and the N of *i+1* rotate rigidly about the CA(*i-1*)–CA(*i+1*) axis. This
+  bends the three bond angles at the CA atoms of residues *i-1* and *i+1*:
+  N–CA–C (tau) and CB–CA–C at *i-1*, N–CA–C and N–CA–CB at *i+1*. A move is
+  rejected if any of the three angles at either flank leaves 95–125° or changes
+  by more than 15° from its value in the structure **before the optimizer**
+  (0.5° safety margin inside both limits), and the score penalizes every change
+  of these angles. That reference is measured once and shared by every
+  optimizer stage and attempt, so their changes cannot add up. The residues up
+  to two positions away also receive backrub moves, so the neighbouring
+  peptides can follow and the change is shared by several residues. No backrub
+  moves the N of a PRO/HYP (its ring CD would stay behind);
+- **Tail pivots** (only if the two moves above cannot close the junction): a
+  phi/psi rotation that carries the whole terminal tail (telopeptide, at most
+  20 residues) holding the crosslinked residue. Helix residues never pivot.
+
+Torsions and pivots keep every bond length and bond angle; backrubs keep every
+bond length and change only the bond angles at their two flanking CA atoms
+(bounded as above). After every move the signed volumes of all affected
+stereocentres (CA, hydroxylysine C5, ...) are checked, and a move that would
+change their sign is rejected. Heavy atoms of different residues are kept apart
+with the same soft contact penalty (from 3.0 Å) whether one or both of them
+move. The optimizer only returns a junction that the post-build QC below will
+accept for its forming distance, junction angles and ring-substituent
+planarity (with a small margin); otherwise it raises, and the next attempt
+runs with the next seed (up to three attempts, as before). For glucosepane,
+the closure itself accepts candidates up to the module's connectivity limit
+(5 Å, with quality warnings) but only with junction angles inside the QC
+window, and the optimizer then refuses a forming distance outside the QC
+window (1.2–2.6 Å) in the same way. Steric contacts are scored against all 3HR2 lattice images of the
+molecule within 25 Å, not only the two copies, so a moved telopeptide cannot
+end up inside another neighbour of the fibril. Both copies receive every move, so they remain exact lattice
+translations of the output molecule.
+
+**Reproducibility.** All random draws come from a generator seeded with
+`crosslink_optimizer_seed` (default `8123`); attempt *k* of the optimizer uses
+`seed + k`, and the seed is written to the log. The same inputs and seed give
+the same structure. Use several seeds to build independent replicas.
+
+**Post-build QC.** Every crosslinked sequence-step output is checked before it
+is copied to the working directory: L configuration at every CA, natural hydroxylysine C5 (5R, e.g. LYX
+CD), natural HYP/THR/ILE side-chain centres, the AGS (glucosepane) ring
+configuration of the RAGS patch, peptide C–N lengths (1.20–1.60 Å) and no cis
+peptide except before PRO/HYP, no overlapping heavy atoms (< 1.0 Å) within the
+molecule or with its 3HR2 lattice images, no bond through a ring near the
+crosslinks or telopeptides, and — for the crosslinks just optimized — the
+forming distance (1.2–2.6 Å), the junction angles (80–150°) and the in-plane
+position of PYD ring substituents (≤ 35°). Thresholds are lenient because the
+structure has not been minimized yet. The three bond angles at CA of
+**every** residue — N–CA–C (tau), N–CA–CB and CB–CA–C (GLY: tau only) — must
+lie in 95–125° and may not differ by more than 15° from the structure before
+the optimizer (the MODELLER model with the crosslink patches, or the
+`mutated_pdb` template with the new patches); the MODELLER models span
+103–119° for N–CA–CB and CB–CA–C. In the standard workflow an angle that is
+already outside the window in the MODELLER model and was not moved (≤ 2°) is
+listed as a warning instead; with `mutated_pdb` it fails, because the template
+is an earlier ColBuilder output that should have passed this check itself. In
+the lattice-overlap check only the atoms up to 1–3 across a crosslink junction
+count as bonded (the junctions of the crosslinks just built, plus the catalog
+junction atoms of crosslink residues in different images that lie within the
+forming-distance window, e.g. the PYD junctions of a `mutated_pdb` template);
+every other pair, also between two crosslink residues, is checked. The report
+is written to `<output>.stereo_qc.json` in the working directory.
+
+A failure stops the run with `SEQ_ERR_005`, and the `colbuilder` command exits
+with status 1 (as for every other error). The rejected structure is never left
+under the output name: it is renamed `FAILED_<name>.pdb` (in `.tmp/sequence_gen`,
+kept with `debug: true`) and starts with `REMARK 999` lines that state the
+failure. Try another `crosslink_optimizer_seed` or another catalog combination.
+`allow_stereo_qc_failure: true` keeps the failed structure for inspection only:
+it is written as `STEREO_QC_FAILED_<name>.pdb`, with the same `REMARK 999`
+lines (in the standard and the `mutated_pdb` workflow; header rewrites keep
+them) — do not simulate it.
+
+**Hydroxylysine patches.** The MODELLER patches that add the hydroxyl of
+hydroxylysine (RLYX for PYD, RLXY for PYL, RL4Y for HLKNL) all build the
+natural (5R) C5: OD at CB–CG–CD–OD = +60° with the lysine chi3 trans. The RLXY
+patch previously combined three inconsistent ICs that put OD almost on CG, so
+every PYL build failed the QC.
+
+**Force-field hydrogens.** pdb2gmx places the hydrogens of crosslink residues
+from `aminoacids.hdb`. Hydrogens on hydroxylysine C5 (LYX, LXY, LY4, L44) and on
+the glucosepane ring centres (AGS C15, C18, C19) are placed opposite their three
+heavy neighbours, independent of the configuration. An hdb entry can only refer
+to atoms of its own residue, so hydrogens on a heavy atom that a crosslink bonds
+to another residue (LY2 CB, LY3 CG, LGX/LZD/LPS/L4Y CE, L5Y NZ, ...) are placed
+as if the partner did not exist and can sit on the partner atom. The Amber
+topology step therefore repositions them after the crosslink topology is
+complete (`colbuilder.core.topology.junction_hydrogens`): each hydrogen of a
+junction atom goes to the ideal tetrahedral (or trigonal, for sp2 atom types)
+position defined by **all** bonded heavy neighbours, the crosslink partner
+included (C–H 1.09 Å, N–H 1.01 Å). Only coordinates change; atoms, names and
+every topology term stay as they are. The log line `Junction hydrogens: ...`
+gives the number moved and the hydrogen contacts below 1.6 Å at the junction
+residues before and after; with `debug` or `topology_debug` a
+`col_<group>.junction_h.json` report is written per group.
+
+Custom builders (for example periodic cells, where a crosslink bonds a molecule
+to its own periodic image) can call the same code:
+
+```python
+from colbuilder.core.topology.junction_hydrogens import (
+    reposition_junction_hydrogens_in_gro,   # ITP + GRO (pdb2gmx atom order)
+    reposition_junction_hydrogens,          # arrays: xyz, names, bonds, crosslink bonds
+    minimum_image,                          # minimum-image function of a triclinic box
+)
+reposition_junction_hydrogens_in_gro("cell.itp", "cell.gro", periodic=True,
+                                     report_file="junction_h.json")
+```
+
+Without `periodic=True` (or a `delta=minimum_image(box)` function at the array
+level), a junction whose partner lies more than 2.6 Å away is left untouched
+and reported, instead of being built towards the wrong image.
+
 ### Mixing Crosslink Types
 
 To create a heterogeneous microfibril with different crosslink types:
@@ -614,6 +740,25 @@ conda install -c conda-forge libnetcdf==4.7.3
 - Verify species name is correctly spelled
 - Ensure crosslink combinations are valid for the species
 - Check that fasta_file path is correct if using a custom sequence
+
+**Error:** `SEQ_ERR_005` "Stereochemistry/geometry QC failed for the built structure"
+
+**Solutions:**
+- Read `<output>.stereo_qc.json` in the working directory: it lists D residues,
+  unnatural side-chain centres, broken or cis peptides, overlapping atoms in the
+  crystal lattice, bonds through rings and open crosslink junctions
+- Rerun with another `crosslink_optimizer_seed`, or choose another catalog
+  combination for a junction that cannot close
+- With `mutated_pdb`, check the input structure itself: the QC covers the whole
+  molecule, so a template built before this check can fail it. Templates built
+  before the backbone-angle checks (03/11/2026) can fail on N–CA–C (e.g. GLY104.C
+  at 80° in PYD C-terminal builds) or on N–CA–CB/CB–CA–C (e.g. ASP4.B CB–CA–C
+  at 95° in PYD N-terminal builds); rebuild them
+- `N-CA-C`, `N-CA-CB` or `CB-CA-C` `outside [95.0, 125.0]` or `changed by more
+  than 15.0 deg`: a backrub could not close the junction within the
+  backbone-angle bounds; use another seed or combination
+- The failed structure is kept as `FAILED_<name>.pdb` in `.tmp/sequence_gen`
+  (with `debug: true`) for inspection; the command exits with status 1
 
 #### 5. Geometry Generation Errors
 

@@ -142,6 +142,8 @@ These parameters control the sequence generation stage (homology modeling).
 | `additional_2_type` | string, null | null | Second additional crosslink type (optional) |
 | `additional_2_combination` | string, null | null | Position for second additional crosslink (required if `additional_2_type` is set) |
 | `crosslink_copies` | list of strings | ["D0", "D5"] | Pair of unit cell translations for crosslink optimization (optional) |
+| `crosslink_optimizer_seed` | integer ≥ 0 | 8123 | Seed of the crosslink optimizer; attempt *k* uses seed + *k* (optional) |
+| `allow_stereo_qc_failure` | boolean | false | Diagnostics only: keep a structure that fails the post-build stereochemistry/geometry QC; it is written as `STEREO_QC_FAILED_<name>.pdb` with `REMARK 999` lines (optional) |
 
 **Available Crosslink Types**:
 
@@ -183,6 +185,7 @@ These parameters control the sequence generation stage (homology modeling).
 - Must be exactly 2 **different** elements from: D0, D1, D2, D3, D4, D5 — duplicates and any other value are rejected.
 - Default is `["D0", "D5"]` if not specified.
 - Custom values like `["D2", "D3"]` can improve optimization for specific crosslink positions (e.g. additional AGE crosslinks placed elsewhere on the structure than the terminal ones).
+- The optimizer only uses stereo-safe moves and is seeded by `crosslink_optimizer_seed`; the result is checked by a fail-closed stereochemistry/geometry QC (`SEQ_ERR_005`, which includes the N–CA–C, N–CA–CB and CB–CA–C angles of every residue). A failed run exits with status 1 and its structure is renamed `FAILED_<name>.pdb`. See the user guide section *Stereochemistry and Reproducibility of Crosslink Builds*.
 
 **Notes**:
 - The `crosslink` parameter must be set to `true` for crosslinking to be applied.
